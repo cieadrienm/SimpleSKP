@@ -55,9 +55,39 @@ public final class ArtNetReceiver: @unchecked Sendable {
     private var _lastPacketDate: Date?
     private var _activeUniverses: Set<Int> = []
     private var _universeChannels: [Int: [UInt8]] = [:]
+    private var _onDMXPacket: (@Sendable (ArtNetDMXPacket) -> Void)?
+    private var _observers: [UUID: @Sendable (ArtNetDMXPacket) -> Void] = [:]
 
-    /// Optional callback invoked when a valid OpDmx packet arrives.
-    public var onDMXPacket: (@Sendable (ArtNetDMXPacket) -> Void)?
+    /// Optional single-subscriber callback (kept for backwards compatibility; thread-safe).
+    public var onDMXPacket: (@Sendable (ArtNetDMXPacket) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onDMXPacket
+        }
+        set {
+            lock.lock()
+            _onDMXPacket = newValue
+            lock.unlock()
+        }
+    }
+
+    /// Registers a multi-document observer that receives every valid incoming OpDmx packet.
+    @discardableResult
+    public func addObserver(_ handler: @escaping @Sendable (ArtNetDMXPacket) -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        _observers[token] = handler
+        lock.unlock()
+        return token
+    }
+
+    /// Unregisters a previously added Art-Net observer.
+    public func removeObserver(_ token: UUID) {
+        lock.lock()
+        _observers.removeValue(forKey: token)
+        lock.unlock()
+    }
 
     public init(port: UInt16 = ArtNetDefaultPort) {
         self.port = port
@@ -114,10 +144,10 @@ public final class ArtNetReceiver: @unchecked Sendable {
             lock.unlock()
             return true
         }
-        lock.unlock()
 
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else {
+            lock.unlock()
             return false
         }
 
@@ -143,18 +173,18 @@ public final class ArtNetReceiver: @unchecked Sendable {
 
         guard bindResult == 0 else {
             close(fd)
+            lock.unlock()
             return false
         }
 
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in
-            self?.readPendingPackets()
+            self?.readPendingPackets(fd: fd)
         }
         source.setCancelHandler {
             close(fd)
         }
 
-        lock.lock()
         self.socketFD = fd
         self.dispatchSource = source
         self._isListening = true
@@ -182,11 +212,11 @@ public final class ArtNetReceiver: @unchecked Sendable {
 
     // MARK: - Packet Processing
 
-    private func readPendingPackets() {
+    private func readPendingPackets(fd: Int32) {
         var buffer = [UInt8](repeating: 0, count: 2048)
 
         while true {
-            let bytesRead = Darwin.recv(socketFD, &buffer, buffer.count, 0)
+            let bytesRead = Darwin.recv(fd, &buffer, buffer.count, 0)
             guard bytesRead > 0 else { break }
 
             guard let packet = Self.parseOpDmx(data: buffer, count: bytesRead) else {
@@ -198,10 +228,14 @@ public final class ArtNetReceiver: @unchecked Sendable {
             _lastPacketDate = Date()
             _activeUniverses.insert(packet.universe)
             _universeChannels[packet.universe] = packet.channels
-            let callback = onDMXPacket
+            let singleCallback = _onDMXPacket
+            let observers = Array(_observers.values)
             lock.unlock()
 
-            callback?(packet)
+            singleCallback?(packet)
+            for obs in observers {
+                obs(packet)
+            }
         }
     }
 
@@ -262,12 +296,18 @@ public final class ArtNetReceiver: @unchecked Sendable {
         packet.append(UInt8(universe & 0xFF))
         // Net ((universe >> 8) & 0x7F)
         packet.append(UInt8((universe >> 8) & 0x7F))
-        // Length (big endian, even count)
-        let len = channels.count
+        // Length (big endian, even count >= 2 per Art-Net 4 spec)
+        var paddedChannels = channels
+        if paddedChannels.count < 2 {
+            paddedChannels.append(contentsOf: repeatElement(0, count: 2 - paddedChannels.count))
+        } else if paddedChannels.count % 2 != 0 && paddedChannels.count < 512 {
+            paddedChannels.append(0)
+        }
+        let len = min(paddedChannels.count, 512)
         packet.append(UInt8((len >> 8) & 0xFF))
         packet.append(UInt8(len & 0xFF))
         // Channels
-        packet.append(contentsOf: channels)
+        packet.append(contentsOf: paddedChannels.prefix(len))
 
         return packet
     }

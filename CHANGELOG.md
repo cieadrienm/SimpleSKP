@@ -1,5 +1,23 @@
 # Changelog — SimpleSKP
 
+## 1.6.0 — 2026-12-07
+- **Édition, recadrage & export 3D Gaussian Splats (`.ply` SH0–SH3)** :
+  - Inspecteur dédié d'édition de splats (`SplatEditInspectorView`, `SplatTransformAndCrop`) : recadrage interactif 3D, translation/rotation/échelle avec rotation exacte des harmoniques sphériques SH1–SH3, filtrage des flotteurs et export `.ply` binaire.
+- **Pilotage caméra 6D SpaceNavigator / SpaceMouse & Manette PS4 DualShock 4 / PS5 DualSense** :
+  - Prise en charge native sans pilote (`IOHIDManager` / `GameController.framework`), moteur physique caméra $C^2$ amorti (`CameraPhysics`), modes Orbite / Vol libre 6D et allures progressives (`0 %` CPU au repos).
+- **Fiabilité, sécurité mémoire & lecteurs 3D/CAD/3DGS** :
+  - Correction de la libération HID SpaceMouse (`IOHIDDeviceRegisterInputReportCallback` désenregistré avant `DeviceContext`), des fuites d'observateurs `DocumentModel` (`deinit`), du pont Syphon/NDI (boîte faible thread-safe, arrêt NDI non bloquant, shoulder filmique HDR), et du multi-documents Art-Net (`addObserver` + coalescing 60 Hz).
+  - Résolution fiable des fixtures OFL custom dans `ProjectorCatalog.spec(for:)`, classification DMX étendue (`CMY`, `coldWhite`, `colorMacro`), échelle DMX `0–255` sur la conduite Millumin, et persistance des cues Millumin + signets caméra dans `.sskp` et l'historique Annuler/Rétablir.
+  - Corrections lecteurs 3D : bitshift quaternion SPZ v3, arêtes de contour par position dans `Mesh3DReader`, `polylist` Collada, paires DXF / `SOLID` / `basePt` AutoCAD, et garde anti-cycle `.sskp`.
+- **Performance ProMotion 120 Hz & `0 %` CPU au repos (`G42`/`G46`)** :
+  - `CADisplayLink` natif dans `CameraRig`, badge FPS piloté par événements (zéro timer permanent au repos), suppression du blocage GPU `waitUntilCompleted()` dans `VideoProjectorRenderer` (sonde de rebond $16 \times 16$ asynchrone), counting-sort 3DGS optimisé L1 (`4 096` buckets), et raycast de survol plafonné à 60 Hz.
+- **Scénographie & Rendu 16 slots GPU** :
+  - Déblocage des **16 slots GPU simultanés**, *Soft-Edge Blending* (gauche/droite/haut/bas + gamma), **carte de recouvrement multi-VP (`0 / 1 / 2+`)**, **plans de coupe (`X/Y/Z`)** sur maillages et 3DGS, éclairage projecteur sur **3D Gaussian Splats**, définition surfacique (`mm/px` et `px/m`), calculateur inverse d'optiques compatibles, **fiche technique tournée (Markdown / CSV)**, signets caméra et **PDF vectoriel** enrichi (frustums VP + cote `⌘D`).
+- **Parité MCP, HTTP `/v1`, OSC & OSCQuery** :
+  - Ajout de 4 outils MCP (**12 outils** au total : `simpleskp_projector`, `simpleskp_millumin`, `simpleskp_section`, `simpleskp_techsheet`), nouveaux endpoints `/v1/millumin`, `/v1/section`, `/v1/bookmark`, `/v1/techsheet`, `/v1/project/save`, routes OSC/OSCQuery étendues (16 projecteurs, lumières, coupes, conduite Millumin, heatmap, Syphon) et correction de `simpleskp_snapshot` pour PDF/PNG.
+- **Conformité SimpleFamily & Empaquetage** :
+  - Mise à jour des feuilles *À propos* (bouton `↑ MAJ` ambre `G60`), *Raccourcis* (grille 2 colonnes adaptée 13"), *Aide* (`G55`), `SimpleUpdater` découplé d'AppKit, `Scripts/bundle.sh` (hash SHA-1, entitlements sur exécutables uniquement) et `Resources/SimpleSKP.entitlements`.
+
 ## 1.5.0 — 2026-11-09
 - **Ouverture native des modèles Khronos glTF 2.0 / Binary GLB (`.glb`, `.gltf`) et Autodesk FBX (`.fbx`)** :
   - Lecteur natif sans dépendance externe (`GLTFReader`) prenant en charge les conteneurs `.glb` et `.gltf`, le graphe de scène complet avec conversion automatique $Y\text{-up} \to Z\text{-up}$ en mètres, les matériaux PBR, la sélection d'UV (`TEXCOORD_0` / `TEXCOORD_1`), `KHR_texture_transform`, les textures embarquées (`bufferView`), les couleurs par sommet (`COLOR_0`), les calques par nœuds/maillages, les caméras et les arêtes franches.

@@ -131,11 +131,20 @@ public struct SKPFileInfo: Sendable {
 
     /// Reads only the first megabyte of the file. Throws `SKPError.unreadable` when the file cannot be read.
     public static func read(_ url: URL) throws -> SKPFileInfo {
+        var visited = Set<URL>()
+        return try read(url, visitedSSKP: &visited)
+    }
+
+    private static func read(_ url: URL, visitedSSKP: inout Set<URL>) throws -> SKPFileInfo {
         if url.pathExtension.lowercased() == "sskp" {
+            let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+            guard visitedSSKP.insert(canonical).inserted else {
+                throw SKPError.unreadable(url)
+            }
             do {
                 let project = try SSKPProject.read(from: url)
                 let modelURL = project.resolveModelURL(relativeTo: url)
-                let baseInfo = try read(modelURL)
+                let baseInfo = try read(modelURL, visitedSSKP: &visitedSSKP)
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? baseInfo.fileSize
                 let baseLabel = baseInfo.versionLabel ?? modelURL.pathExtension.uppercased()
                 return SKPFileInfo(

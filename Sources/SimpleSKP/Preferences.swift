@@ -25,6 +25,11 @@ enum Preferences {
         static let hiddenFeatures = "hiddenFeatures"
         static let syphonOutputEnabled = "syphonOutputEnabled"
         static let syphonOutputResolution = "syphonOutputResolution"
+        static let spaceMouseMode = "spaceMouseMode"
+        static let dualShockAllowBackground = "dualShockAllowBackground"
+        static let dualShockDarkStageLED = "dualShockDarkStageLED"
+        static let dualShockHapticsEnabled = "dualShockHapticsEnabled"
+        static let dualShockSpeedGear = "dualShockSpeedGear"
     }
 
     static let defaults: [String: Any] = [
@@ -46,11 +51,21 @@ enum Preferences {
         Key.hiddenFeatures: false,
         Key.syphonOutputEnabled: false,
         Key.syphonOutputResolution: SyphonOutputResolution.viewport.rawValue,
+        Key.spaceMouseMode: SpaceMouseMode.orbit.rawValue,
+        Key.dualShockAllowBackground: false,
+        Key.dualShockDarkStageLED: false,
+        Key.dualShockHapticsEnabled: true,
+        Key.dualShockSpeedGear: DualShockSpeedGear.normal.rawValue,
     ]
 
     @MainActor static func register() {
         UserDefaults.standard.register(defaults: defaults)
         ViewportView.twoFingerScrollZooms = twoFingerScrollZooms
+        SpaceMouseController.shared.mode = spaceMouseMode
+        DualShockController.shared.allowBackgroundEvents = dualShockAllowBackground
+        DualShockController.shared.darkStageLED = dualShockDarkStageLED
+        DualShockController.shared.hapticsEnabled = dualShockHapticsEnabled
+        DualShockController.shared.setSpeedGear(dualShockSpeedGear, playHaptic: false)
     }
 
     private static func bool(_ key: String) -> Bool {
@@ -183,6 +198,58 @@ enum Preferences {
             return res
         }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.syphonOutputResolution) }
+    }
+
+    @MainActor static var spaceMouseMode: SpaceMouseMode {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: Key.spaceMouseMode),
+                  let mode = SpaceMouseMode(rawValue: raw) else {
+                return .orbit
+            }
+            return mode
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Key.spaceMouseMode)
+            SpaceMouseController.shared.mode = newValue
+        }
+    }
+
+    @MainActor static var dualShockAllowBackground: Bool {
+        get { bool(Key.dualShockAllowBackground) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Key.dualShockAllowBackground)
+            DualShockController.shared.allowBackgroundEvents = newValue
+        }
+    }
+
+    @MainActor static var dualShockDarkStageLED: Bool {
+        get { bool(Key.dualShockDarkStageLED) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Key.dualShockDarkStageLED)
+            DualShockController.shared.darkStageLED = newValue
+        }
+    }
+
+    @MainActor static var dualShockHapticsEnabled: Bool {
+        get { bool(Key.dualShockHapticsEnabled) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Key.dualShockHapticsEnabled)
+            DualShockController.shared.hapticsEnabled = newValue
+        }
+    }
+
+    @MainActor static var dualShockSpeedGear: DualShockSpeedGear {
+        get {
+            guard UserDefaults.standard.object(forKey: Key.dualShockSpeedGear) != nil,
+                  let gear = DualShockSpeedGear(rawValue: UserDefaults.standard.integer(forKey: Key.dualShockSpeedGear)) else {
+                return .normal
+            }
+            return gear
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Key.dualShockSpeedGear)
+            DualShockController.shared.setSpeedGear(newValue, playHaptic: false)
+        }
     }
 }
 

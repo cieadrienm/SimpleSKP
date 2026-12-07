@@ -13,6 +13,8 @@ import SimpleSKPCore
 ///   `lastMs`, `p50Ms`, `p95Ms`, `maxMs`, and `frames`.
 public final class FrameProfiler: @unchecked Sendable {
     public static let shared = FrameProfiler()
+    /// Posted (throttled to ≤ 4 Hz) when frames are actively rendered so status-bar FPS badges use 0 % CPU at rest.
+    public static let frameRecordedNotification = Notification.Name("SimpleSKPFrameProfilerFrameRecorded")
 
     public static let maxZones = 96
     public static let ringFrames = 240
@@ -59,6 +61,7 @@ public final class FrameProfiler: @unchecked Sendable {
     private var lastFrameEndMach: UInt64 = 0
     private var recentFrameTimestamps: [TimeInterval] = []
     private var lastActiveMeasuredFPS: Double = 0.0
+    private var lastNotificationTime: TimeInterval = 0.0
     private let machToMs: Double
 
     /// Pre-registered canonical zone indices for fast lookup.
@@ -263,6 +266,15 @@ public final class FrameProfiler: @unchecked Sendable {
                 lastActiveMeasuredFPS = Double(countInWindow - 1) / (last - first)
             } else if countInWindow > 0 {
                 lastActiveMeasuredFPS = Double(countInWindow)
+            }
+            let shouldNotify = (now - lastNotificationTime) >= 0.25
+            if shouldNotify {
+                lastNotificationTime = now
+            }
+            if shouldNotify {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: Self.frameRecordedNotification, object: nil)
+                }
             }
 
             // 2. Detailed zone ring folding when profiler is enabled

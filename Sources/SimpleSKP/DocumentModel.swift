@@ -98,6 +98,27 @@ final class DocumentModel {
     var availableNDISources: [LiveVideoSource] = []
     var sskpURL: URL? = nil
     var pendingSSKPProject: SSKPProject? = nil
+    var hasUnsavedSSKPChanges: Bool = false
+    var cameraBookmarks: [SSKPProject.CameraBookmark] = []
+    var projectorCoverageHeatmap: Bool = false
+    var sectionPlaneEnabled: Bool = false
+    var sectionPlaneAxis: Int = 2
+    var sectionPlanePosition: Float = 10.0
+    var sectionPlaneInverted: Bool = false
+    var shadowQualityIsHigh: Bool = true
+
+    // Gaussian Splat / Point Cloud Crop & Rotation Editor
+    var showSplatEditor: Bool = false
+    var splatEditState: SplatEditState = SplatEditState()
+    var splatEstimatedKeptCount: Int = 0
+    var isExportingSplat: Bool = false
+    var splatExportStatusMessage: String? = nil
+    var hasSplatCloud: Bool { skp?.splatCloud != nil }
+    var canExportSplatOriginalFormat: Bool {
+        guard let ext = skp?.fileInfo.url.pathExtension.lowercased() else { return false }
+        return ext == "ply" || ext == "splat" || ext == "spz"
+    }
+    @ObservationIgnored var onSSKPURLChanged: ((URL) -> Void)?
 
     // Art-Net DMX & Millumin Conduite Lumière
     var artNetListening: Bool = false
@@ -107,10 +128,64 @@ final class DocumentModel {
     var milluminBoardName: String? = nil
     var milluminCues: [MilluminLightingCue] = []
     var activeMilluminCueIndex: Int? = nil
+    private final class ArtNetCoalesceBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: [Int: ArtNetDMXPacket] = [:]
+        private var scheduled = false
+
+        func enqueue(_ packet: ArtNetDMXPacket) -> Bool {
+            lock.lock()
+            pending[packet.universe] = packet
+            let shouldSchedule = !scheduled
+            if shouldSchedule { scheduled = true }
+            lock.unlock()
+            return shouldSchedule
+        }
+
+        func drain() -> [ArtNetDMXPacket] {
+            lock.lock()
+            let batch = Array(pending.values)
+            pending.removeAll(keepingCapacity: true)
+            scheduled = false
+            lock.unlock()
+            return batch
+        }
+    }
+
     @ObservationIgnored private var artNetThrottler: DispatchWorkItem?
+    @ObservationIgnored private var artNetObserverToken: UUID?
+    @ObservationIgnored private let artNetCoalescer = ArtNetCoalesceBox()
+    @ObservationIgnored private var cachedSurfaceDistances: [VideoProjector.OpticalPoseKey: Float?] = [:]
+    @ObservationIgnored private var cachedSurfaceDistanceRevision: UInt64 = 0
 
     @ObservationIgnored private var hiddenFeaturesObserver: NSObjectProtocol?
     @ObservationIgnored private var liveVideoSourcesObserver: NSObjectProtocol?
+    @ObservationIgnored private var spaceMouseObserver: NSObjectProtocol?
+    @ObservationIgnored private var dualShockObserver: NSObjectProtocol?
+    var spaceMouseConnected: Bool = SpaceMouseController.shared.isConnected
+    var spaceMouseDeviceName: String? = SpaceMouseController.shared.deviceName
+    var spaceMouseMode: SpaceMouseMode = SpaceMouseController.shared.mode
+    var spaceMouseEffectiveMode: SpaceMouseMode = SpaceMouseController.shared.effectiveMode
+
+    var dualShockConnected: Bool = DualShockController.shared.isConnected
+    var dualShockDeviceName: String? = DualShockController.shared.deviceName
+    var dualShockBatteryLevel: Float? = DualShockController.shared.batteryLevel
+    var dualShockLayer: DualShockControlLayer = DualShockController.shared.activeLayer
+    var dualShockSpeedGear: DualShockSpeedGear = DualShockController.shared.speedGear
+    var dualShockAllowBackground: Bool = Preferences.dualShockAllowBackground
+    var dualShockDarkStageLED: Bool = Preferences.dualShockDarkStageLED
+    var dualShockHapticsEnabled: Bool = Preferences.dualShockHapticsEnabled
+    var showDualShockHUDHelp: Bool = DualShockController.shared.isHUDHelpVisible
+
+    @ObservationIgnored private var dualShockSculptAnalog: DualShockAnalogState = .zero
+    @ObservationIgnored private var dualShockSculptMoveServo = C2VelocityServo<SIMD3<Float>>()
+    @ObservationIgnored private var dualShockSculptRightServo = C2VelocityServo<SIMD2<Float>>()
+    @ObservationIgnored private var dualShockSculptGyroServo = C2VelocityServo<SIMD2<Float>>()
+    @ObservationIgnored private var dualShockTouchpadAimChannel = C2PointerChannel<SIMD2<Float>>(omega: 18.0)
+    @ObservationIgnored private var dualShockSculptTimer: Timer?
+    @ObservationIgnored private var dualShockLastSculptTick: CFTimeInterval = 0
+    @ObservationIgnored private var dualShockSculptUndoBefore: UndoSnapshot? = nil
+    @ObservationIgnored private var savedActiveProjectorIDsForTouchpadToggle: Set<UUID>? = nil
     var sunAzimuthDegrees: Float = -135
     var sunElevationDegrees: Float = 45
     var sunIntensity: Float = Rendering.defaultSunIntensity
@@ -177,6 +252,10 @@ final class DocumentModel {
         var projectorsFrustumOnly: Bool
         var photometricSimulation: Bool
         var photometricReferenceLux: Float
+        var milluminBoardName: String?
+        var milluminCues: [MilluminLightingCue]
+        var activeMilluminCueIndex: Int?
+        var cameraBookmarks: [SSKPProject.CameraBookmark]
         var isMeasuring: Bool
         var measureStart: MeasureSnap?
         var measureEnd: MeasureSnap?
@@ -263,6 +342,10 @@ final class DocumentModel {
             projectorsFrustumOnly: projectorsFrustumOnly,
             photometricSimulation: photometricSimulation,
             photometricReferenceLux: photometricReferenceLux,
+            milluminBoardName: milluminBoardName,
+            milluminCues: milluminCues,
+            activeMilluminCueIndex: activeMilluminCueIndex,
+            cameraBookmarks: cameraBookmarks,
             isMeasuring: isMeasuring,
             measureStart: measureStart,
             measureEnd: measureEnd,
@@ -334,20 +417,13 @@ final class DocumentModel {
         selectedLayerGroupID = snapshot.selectedLayerGroupID
 
         showsEdges = snapshot.showsEdges
-        Preferences.showsEdges = showsEdges
         showsGrid = snapshot.showsGrid
-        Preferences.showsGrid = showsGrid
         shadowsEnabled = snapshot.shadowsEnabled
-        Preferences.shadowsEnabled = shadowsEnabled
         ambientOcclusionEnabled = snapshot.ambientOcclusionEnabled
-        Preferences.ambientOcclusionEnabled = ambientOcclusionEnabled
         ambientOcclusionIntensity = snapshot.ambientOcclusionIntensity
-        Preferences.ambientOcclusionIntensity = ambientOcclusionIntensity
         shadingStyle = snapshot.shadingStyle
         backdropStyle = snapshot.backdropStyle
-        Preferences.backdropStyle = backdropStyle
         customBackdropColor = snapshot.customBackdropColor
-        Preferences.customBackdropColor = customBackdropColor
 
         lightingMode = snapshot.lightingMode
         pointLights = snapshot.pointLights
@@ -383,6 +459,10 @@ final class DocumentModel {
         projectorsFrustumOnly = snapshot.projectorsFrustumOnly
         photometricSimulation = snapshot.photometricSimulation
         photometricReferenceLux = snapshot.photometricReferenceLux
+        milluminBoardName = snapshot.milluminBoardName
+        milluminCues = snapshot.milluminCues
+        activeMilluminCueIndex = snapshot.activeMilluminCueIndex
+        cameraBookmarks = snapshot.cameraBookmarks
         if videoProjectors.isEmpty {
             cancelProjectorPick()
         }
@@ -398,7 +478,6 @@ final class DocumentModel {
 
         if restoresCameraPose {
             isPerspective = snapshot.isPerspective
-            Preferences.isPerspective = snapshot.isPerspective
             cameraFOV = snapshot.cameraFOV
             cameraExposure = snapshot.cameraExposure
             cameraOrthoScale = snapshot.cameraOrthoScale
@@ -463,6 +542,63 @@ final class DocumentModel {
                 self.availableNDISources = LiveVideoSourceManager.shared.ndiSources
             }
         }
+        spaceMouseObserver = NotificationCenter.default.addObserver(
+            forName: .spaceMouseStateChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let sm = SpaceMouseController.shared
+                self.spaceMouseConnected = sm.isConnected
+                self.spaceMouseDeviceName = sm.deviceName
+                self.spaceMouseMode = sm.mode
+                self.spaceMouseEffectiveMode = sm.effectiveMode
+            }
+        }
+        viewport.onSpaceMouseLeftButton = { [weak self] in
+            self?.resetView()
+        }
+        viewport.onSpaceMouseRightButton = { [weak self] in
+            self?.zoomExtents()
+        }
+        viewport.onZoomExtents = { [weak self] _ in
+            self?.zoomExtents()
+        }
+        dualShockObserver = NotificationCenter.default.addObserver(
+            forName: .dualShockStateChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let ds = DualShockController.shared
+                self.dualShockConnected = ds.isConnected
+                self.dualShockDeviceName = ds.deviceName
+                self.dualShockBatteryLevel = ds.batteryLevel
+                self.dualShockLayer = ds.activeLayer
+                self.dualShockSpeedGear = ds.speedGear
+                self.dualShockAllowBackground = ds.allowBackgroundEvents
+                self.dualShockDarkStageLED = ds.darkStageLED
+                self.dualShockHapticsEnabled = ds.hapticsEnabled
+                self.showDualShockHUDHelp = ds.isHUDHelpVisible
+                if Preferences.dualShockSpeedGear != ds.speedGear {
+                    UserDefaults.standard.set(ds.speedGear.rawValue, forKey: Preferences.Key.dualShockSpeedGear)
+                }
+            }
+        }
+        viewport.onDualShockSculptInput = { [weak self] analog, layer, gear in
+            self?.handleDualShockSculptInput(analog: analog, layer: layer, speedGear: gear)
+        }
+        viewport.onDualShockTouchpadOneFinger = { [weak self] delta, layer, gear in
+            self?.handleDualShockTouchpadOneFinger(delta: delta, layer: layer, speedGear: gear)
+        }
+        viewport.onDualShockTouchpadTwoFingerY = { [weak self] dy, layer, gear in
+            self?.handleDualShockTouchpadTwoFingerY(deltaY: dy, layer: layer, speedGear: gear)
+        }
+        viewport.onDualShockAction = { [weak self] action, layer in
+            self?.handleDualShockAction(action, layer: layer)
+        }
         viewport.onFreeFlyingChange = { [weak self] in
             guard let self else { return }
             self.isFreeFlying = $0
@@ -505,6 +641,17 @@ final class DocumentModel {
             self?.cancelProjectorPick()
         }
         setupArtNetReceiver()
+    }
+
+    deinit {
+        if let obs = hiddenFeaturesObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = liveVideoSourcesObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = spaceMouseObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = dualShockObserver { NotificationCenter.default.removeObserver(obs) }
+        if let token = artNetObserverToken { ArtNetReceiver.shared.removeObserver(token) }
+        constructionTimer?.invalidate()
+        dualShockSculptTimer?.invalidate()
+        artNetThrottler?.cancel()
     }
 
     func performBatchedRemoteUpdate(_ body: () -> Void) {
@@ -645,6 +792,15 @@ final class DocumentModel {
         viewport.syphonOutputResolution = syphonOutputResolution
         state = .ready(scene)
         viewport.present(scene)
+        if let cloud = scene.model.splatCloud {
+            let defEdit = SplatEditState.defaultFor(boundsMin: scene.model.boundsMin, boundsMax: scene.model.boundsMax)
+            splatEditState = defEdit
+            splatEstimatedKeptCount = cloud.count
+            splatExportStatusMessage = nil
+            scene.updateSplatEdit(defEdit)
+        } else {
+            showSplatEditor = false
+        }
         if syphonOutputEnabled {
             viewport.syphonOutputEnabled = true
         }
@@ -696,9 +852,9 @@ final class DocumentModel {
         let totalLayers = primaryLayers.count
         var completedLayers = 0
 
-        func stepBatch() {
-            guard self.scene === scene, currentBatchIndex < batches.count else {
-                finishProgressiveConstruction()
+        func stepBatch(on model: DocumentModel) {
+            guard model.scene === scene, currentBatchIndex < batches.count else {
+                model.finishProgressiveConstruction()
                 return
             }
             let batch = batches[currentBatchIndex]
@@ -707,10 +863,10 @@ final class DocumentModel {
             let built = scene.buildVisibleSets(forPrimaryLayers: Set(batch))
             let repLayer = batch.last ?? 0
             let layerName = scene.model.layers.indices.contains(repLayer) ? scene.model.layers[repLayer].name : "Layer0"
-            if hoveredLayerIndex == nil, scene.activePulseLayers.isEmpty {
+            if model.hoveredLayerIndex == nil, scene.activePulseLayers.isEmpty {
                 scene.setHoveredLayers([repLayer])
             }
-            constructionProgress = ViewConstructionProgress(
+            model.constructionProgress = ViewConstructionProgress(
                 currentLayerIndex: repLayer,
                 currentLayerName: layerName,
                 completedLayers: completedLayers,
@@ -719,15 +875,15 @@ final class DocumentModel {
                 facesBuilt: built.facesBuilt,
                 fraction: Double(completedLayers) / Double(max(1, totalLayers))
             )
-            viewport.requestRedraw()
+            model.viewport.requestRedraw()
         }
 
         // Build first batch immediately so the view is never completely empty on frame 1
-        stepBatch()
-        let timer = Timer(timeInterval: 0.028, repeats: true) { [weak self] _ in
+        stepBatch(on: self)
+        let timer = Timer(timeInterval: 0.028, repeats: true) { [weak self] t in
             MainActor.assumeIsolated {
-                guard self != nil else { return }
-                stepBatch()
+                guard let self else { t.invalidate(); return }
+                stepBatch(on: self)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -1741,7 +1897,7 @@ final class DocumentModel {
         switch spec.kind {
         case .profileSpot:
             actionTitle = L("Ajout découpe LED", "Add Profile Spot")
-            defaultPrefix = "Découpe"
+            defaultPrefix = L("Découpe", "Profile")
             pat = .whiteFrame
         case .washPanel:
             actionTitle = L("Ajout projecteur wash", "Add Wash Light")
@@ -1885,6 +2041,7 @@ final class DocumentModel {
         guard videoProjectors.indices.contains(index) else { return }
         recordUndoable(L("Activer/Désactiver projecteur", "Toggle Fixture")) {
             selectedVideoProjectorIndex = index
+            selectedVideoProjectorIndices = [index]
             videoProjectors[index].isEnabled.toggle()
             syncProjectorsToScene()
         }
@@ -2387,6 +2544,230 @@ final class DocumentModel {
         }
     }
 
+    func setProjectorCoverageHeatmap(_ enabled: Bool) {
+        guard projectorCoverageHeatmap != enabled else { return }
+        recordUndoable(L("Carte de recouvrement VP", "VP Coverage Heatmap")) {
+            projectorCoverageHeatmap = enabled
+            syncProjectorsToScene()
+        }
+    }
+
+    func toggleProjectorCoverageHeatmap() {
+        setProjectorCoverageHeatmap(!projectorCoverageHeatmap)
+    }
+
+    func setSectionPlane(enabled: Bool? = nil, axis: Int? = nil, position: Float? = nil, inverted: Bool? = nil) {
+        let newEnabled = enabled ?? sectionPlaneEnabled
+        let newAxis = max(0, min(2, axis ?? sectionPlaneAxis))
+        let newPos: Float
+        if let position {
+            newPos = position
+        } else if enabled == true && !sectionPlaneEnabled, let b = scene?.visibleBounds {
+            // Default position to mid-height (or 75 % height for Z ceiling cut) when first enabling
+            switch newAxis {
+            case 0: newPos = (b.min.x + b.max.x) * 0.5
+            case 1: newPos = (b.min.y + b.max.y) * 0.5
+            default: newPos = b.min.z + (b.max.z - b.min.z) * 0.72
+            }
+        } else {
+            newPos = sectionPlanePosition
+        }
+        let newInv = inverted ?? sectionPlaneInverted
+        sectionPlaneEnabled = newEnabled
+        sectionPlaneAxis = newAxis
+        sectionPlanePosition = newPos
+        sectionPlaneInverted = newInv
+        if let scene {
+            scene.sectionPlaneAxis = newAxis
+            scene.sectionPlanePosition = newPos
+            scene.sectionPlaneInverted = newInv
+            scene.sectionPlaneEnabled = newEnabled
+        }
+        viewport.requestRedraw()
+    }
+
+    func toggleSectionPlane() {
+        setSectionPlane(enabled: !sectionPlaneEnabled)
+    }
+
+    // MARK: - Gaussian Splat / Point Cloud Crop & Rotation Editor
+
+    func toggleSplatEditor() {
+        guard hasSplatCloud else { return }
+        if !showSplatEditor {
+            showProjectorInspector = false
+        }
+        showSplatEditor.toggle()
+        if showSplatEditor, let cloud = scene?.model.splatCloud {
+            splatEstimatedKeptCount = splatEditState.estimateKeptCount(in: cloud)
+        }
+    }
+
+    func applySplatEdit(_ newEdit: SplatEditState) {
+        splatEditState = newEdit
+        splatExportStatusMessage = nil
+        scene?.updateSplatEdit(newEdit)
+        if let cloud = scene?.model.splatCloud {
+            splatEstimatedKeptCount = newEdit.estimateKeptCount(in: cloud)
+        }
+    }
+
+    func resetSplatEdit() {
+        guard let skp else { return }
+        let def = SplatEditState.defaultFor(boundsMin: skp.boundsMin, boundsMax: skp.boundsMax)
+        applySplatEdit(def)
+    }
+
+    func nudgeSplatRotation(axis: Int, deltaDegrees: Float) {
+        var next = splatEditState
+        func wrap(_ deg: Float) -> Float {
+            var v = deg.truncatingRemainder(dividingBy: 360.0)
+            if v > 180.0 { v -= 360.0 }
+            if v < -180.0 { v += 360.0 }
+            return v
+        }
+        switch axis {
+        case 0: next.rotationDegrees.x = wrap(next.rotationDegrees.x + deltaDegrees)
+        case 1: next.rotationDegrees.y = wrap(next.rotationDegrees.y + deltaDegrees)
+        default: next.rotationDegrees.z = wrap(next.rotationDegrees.z + deltaDegrees)
+        }
+        applySplatEdit(next)
+    }
+
+    func autoLevelSplatHorizon() {
+        guard let skp, let cloud = skp.splatCloud else { return }
+        var next = splatEditState
+        next.rotationDegrees = SplatEditState.estimateAutoHorizonRotationDegrees(
+            for: cloud,
+            boundsMin: skp.boundsMin,
+            boundsMax: skp.boundsMax
+        )
+        applySplatEdit(next)
+    }
+
+    func exportSplatSaveAs() {
+        guard let sourceURL = skp?.fileInfo.url, canExportSplatOriginalFormat, !isExportingSplat else { return }
+        let ext = sourceURL.pathExtension.lowercased()
+        let stem = sourceURL.deletingPathExtension().lastPathComponent
+        let panel = NSSavePanel()
+        panel.title = L("Enregistrer le Gaussian Splat recadré", "Save Cropped Gaussian Splat")
+        panel.nameFieldStringValue = "\(stem)_cropped.\(ext)"
+        panel.directoryURL = sourceURL.deletingLastPathComponent()
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+        runSplatExport(sourceURL: sourceURL, destinationURL: destURL, overwriteOriginal: destURL.standardizedFileURL == sourceURL.standardizedFileURL)
+    }
+
+    func exportSplatOverwriteOriginal() {
+        guard let sourceURL = skp?.fileInfo.url, canExportSplatOriginalFormat, !isExportingSplat else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("Écraser le fichier d’origine ?", "Overwrite original file?")
+        alert.informativeText = L(
+            "Cette action remplacera définitivement « \(sourceURL.lastPathComponent) » par la version recadrée et orientée.",
+            "This will permanently replace \"\(sourceURL.lastPathComponent)\" with the cropped and rotated version."
+        )
+        alert.addButton(withTitle: L("Écraser", "Overwrite"))
+        alert.addButton(withTitle: L("Annuler", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        runSplatExport(sourceURL: sourceURL, destinationURL: sourceURL, overwriteOriginal: true)
+    }
+
+    private func runSplatExport(sourceURL: URL, destinationURL: URL, overwriteOriginal: Bool) {
+        let editSnapshot = splatEditState
+        isExportingSplat = true
+        splatExportStatusMessage = L("Sauvegarde en cours…", "Saving…")
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                let res = try SplatAndPointCloudExporter.export(
+                    sourceURL: sourceURL,
+                    to: destinationURL,
+                    edit: editSnapshot
+                )
+                let elapsed = CFAbsoluteTimeGetCurrent() - t0
+                if overwriteOriginal {
+                    let reloaded = try SKPReader.load(destinationURL)
+                    await MainActor.run {
+                        self.isExportingSplat = false
+                        self.setModel(reloaded)
+                        let newScene = ViewportScene(model: reloaded)
+                        self.present(newScene, seconds: elapsed)
+                        self.splatExportStatusMessage = L(
+                            "Enregistré (\(res.outputCount.formatted()) splats)",
+                            "Saved (\(res.outputCount.formatted()) splats)"
+                        )
+                    }
+                } else {
+                    await MainActor.run {
+                        self.isExportingSplat = false
+                        self.splatExportStatusMessage = L(
+                            "Enregistré : \(destinationURL.lastPathComponent) (\(res.outputCount.formatted()) splats)",
+                            "Saved: \(destinationURL.lastPathComponent) (\(res.outputCount.formatted()) splats)"
+                        )
+                        NSDocumentController.shared.openDocument(withContentsOf: destinationURL, display: true) { _, _, _ in }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isExportingSplat = false
+                    self.splatExportStatusMessage = nil
+                    NSApp.presentError(error)
+                }
+            }
+        }
+    }
+
+    func setShadowQuality(_ high: Bool) {
+        guard shadowQualityIsHigh != high else { return }
+        shadowQualityIsHigh = high
+        scene?.setShadowQuality(high)
+        viewport.requestRedraw()
+    }
+
+    func setSoftEdgeBlend(left: Float? = nil, right: Float? = nil, top: Float? = nil, bottom: Float? = nil, gamma: Float? = nil, coalesceKey: String? = "vp-blend") {
+        let targets = selectedVideoProjectorIndices
+        guard !targets.isEmpty else { return }
+        recordUndoable(L("Soft-Edge Blending VP", "VP Soft-Edge Blending"), coalesceKey: coalesceKey) {
+            for idx in targets {
+                if let left { videoProjectors[idx].blendLeft = simd_clamp(left, 0.0, 0.5) }
+                if let right { videoProjectors[idx].blendRight = simd_clamp(right, 0.0, 0.5) }
+                if let top { videoProjectors[idx].blendTop = simd_clamp(top, 0.0, 0.5) }
+                if let bottom { videoProjectors[idx].blendBottom = simd_clamp(bottom, 0.0, 0.5) }
+                if let gamma { videoProjectors[idx].blendGamma = simd_clamp(gamma, 0.5, 4.0) }
+            }
+            syncProjectorsToScene()
+        }
+    }
+
+    func exportTechnicalSheetMarkdown() -> String {
+        let title = info?.url.deletingPathExtension().lastPathComponent ?? "SimpleSKP"
+        var dists: [UUID: Float] = [:]
+        for p in videoProjectors {
+            if let d = actualSurfaceDistance(for: p) {
+                dists[p.id] = d
+            }
+        }
+        return ProjectorTechnicalSheet.exportMarkdown(
+            title: title,
+            projectors: videoProjectors,
+            surfaceDistances: dists,
+            milluminBoardName: milluminBoardName,
+            milluminCues: milluminCues
+        )
+    }
+
+    func exportTechnicalSheetCSV() -> String {
+        var dists: [UUID: Float] = [:]
+        for p in videoProjectors {
+            if let d = actualSurfaceDistance(for: p) {
+                dists[p.id] = d
+            }
+        }
+        return ProjectorTechnicalSheet.exportCSV(projectors: videoProjectors, surfaceDistances: dists)
+    }
+
     func togglePhotometricSimulation() {
         setPhotometricSimulation(!photometricSimulation)
     }
@@ -2402,20 +2783,39 @@ final class DocumentModel {
 
     /// Measures the exact distance in metres from the projector lens along its optical forward axis
     /// to the first physical 3D model surface encountered in the scene, if any.
+    /// Cached by `OpticalPoseKey` and scene revision so SwiftUI body re-evaluations never run synchronous 3D raycasts.
     func actualSurfaceDistance(for projector: VideoProjector) -> Float? {
         guard let scene else { return nil }
+        let rev = scene.visibleGeometryRevision
+        if cachedSurfaceDistanceRevision != rev {
+            cachedSurfaceDistances.removeAll(keepingCapacity: true)
+            cachedSurfaceDistanceRevision = rev
+        }
+        let key = projector.opticalPoseKey
+        if let cached = cachedSurfaceDistances[key] {
+            return cached
+        }
         let (_, _, forward) = projector.opticalBasis()
         let maxReach = max(projector.throwDistance * 2.5, 120.0)
-        return scene.raycastModelDistance(from: projector.position, direction: forward, maxDistance: maxReach)
+        let dist = scene.raycastModelDistance(from: projector.position, direction: forward, maxDistance: maxReach)
+        if cachedSurfaceDistances.count > 128 {
+            cachedSurfaceDistances.removeAll(keepingCapacity: true)
+        }
+        cachedSurfaceDistances[key] = dist
+        return dist
     }
 
     func syncProjectorsToScene() {
         guard let scene else { return }
+        if !isRecordingOrApplyingUndo && !videoProjectors.isEmpty {
+            hasUnsavedSSKPChanges = true
+        }
         scene.selectedVideoProjectorIndex = selectedVideoProjectorIndex
         scene.selectedVideoProjectorIndices = selectedVideoProjectorIndices
         scene.projectorsFrustumOnly = projectorsFrustumOnly
         scene.photometricSimulation = photometricSimulation
         scene.photometricReferenceLux = photometricReferenceLux
+        scene.projectorCoverageHeatmap = projectorCoverageHeatmap
         scene.videoProjectors = videoProjectors
         viewport.requestRedraw()
     }
@@ -2465,7 +2865,7 @@ final class DocumentModel {
         if let ut = UTType(filenameExtension: "millumin") {
             panel.allowedContentTypes = [ut]
         }
-        panel.message = L("Sélectionnez un projet Millumin (.millumin) à importer :", "Select a Millumin project (.millumin) to import:")
+        panel.message = L("Choisir un projet Millumin (.millumin) à importer :", "Choose a Millumin project (.millumin) to import:")
         panel.prompt = L("Importer", "Import")
         if panel.runModal() == .OK, let url = panel.url {
             importMilluminProject(from: url)
@@ -2479,9 +2879,10 @@ final class DocumentModel {
         recordUndoable(L("Conduite Millumin : \(cue.title)", "Millumin Cue: \(cue.title)")) {
             activeMilluminCueIndex = cueIndex
             for i in videoProjectors.indices where videoProjectors[i].isStageLight {
+                let uid = videoProjectors[i].milluminUID
                 let name = videoProjectors[i].name
-                if let vals = cue.valuesByLightName[name] {
-                    _ = videoProjectors[i].applyMilluminCueValues(vals)
+                if let vals = uid.flatMap({ cue.valuesByLightUID[$0] }) ?? cue.valuesByLightName[name] {
+                    _ = videoProjectors[i].applyMilluminCueValues(vals, is255Scale: true)
                 }
             }
             syncProjectorsToScene()
@@ -2645,24 +3046,52 @@ final class DocumentModel {
 
     private func setupArtNetReceiver() {
         let receiver = ArtNetReceiver.shared
-        receiver.onDMXPacket = { [weak self] packet in
-            DispatchQueue.main.async {
-                self?.handleArtNetPacket(packet)
-            }
+        artNetObserverToken = receiver.addObserver { [weak self] packet in
+            guard let self else { return }
+            self.enqueueArtNetPacket(packet)
         }
         let started = receiver.start()
         artNetListening = started && receiver.isListening
     }
 
+    /// Coalesces incoming 44 Hz Art-Net DMX packets per universe off the main thread before flushing to `@MainActor` at ≤ 60 Hz.
+    private nonisolated func enqueueArtNetPacket(_ packet: ArtNetDMXPacket) {
+        if artNetCoalescer.enqueue(packet) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                self?.flushPendingArtNetPackets()
+            }
+        }
+    }
+
+    private func flushPendingArtNetPackets() {
+        let batch = artNetCoalescer.drain()
+        guard !batch.isEmpty else { return }
+        for packet in batch {
+            handleArtNetPacket(packet)
+        }
+    }
+
     private func handleArtNetPacket(_ packet: ArtNetDMXPacket) {
-        artNetPacketCount = ArtNetReceiver.shared.packetCount
-        isArtNetActive = true
+        let newCount = ArtNetReceiver.shared.packetCount
+        if !isArtNetActive {
+            isArtNetActive = true
+        }
+        // Only publish UI counter updates when the inspector or DMX monitor is open (avoids 44 Hz TopBar invalidations).
+        if showProjectorInspector && artNetPacketCount != newCount {
+            artNetPacketCount = newCount
+        }
 
         let bytes = packet.channels
-        latestDMXChannelsByUniverse[packet.universe] = bytes
-        if packet.universe < 16 {
-            latestDMXChannelsByUniverse[packet.shortUniverse] = bytes
+        let prevBytes = latestDMXChannelsByUniverse[packet.universe]
+        let bytesChanged = (prevBytes != bytes)
+        if bytesChanged {
+            latestDMXChannelsByUniverse[packet.universe] = bytes
+            if packet.universe < 16 {
+                latestDMXChannelsByUniverse[packet.shortUniverse] = bytes
+            }
         }
+
+        guard bytesChanged else { return }
         let normalized = bytes.map { Float($0) / 255.0 }
 
         var didChange = false
@@ -2737,7 +3166,9 @@ final class DocumentModel {
                 )
             },
             photometricSimulation: photometricSimulation,
-            photometricReferenceLux: photometricReferenceLux
+            photometricReferenceLux: photometricReferenceLux,
+            ambientOcclusionEnabled: ambientOcclusionEnabled,
+            ambientOcclusionIntensity: ambientOcclusionIntensity
         )
         var hiddenNames: [String] = []
         if let skp {
@@ -2751,11 +3182,19 @@ final class DocumentModel {
             projectors: videoProjectors,
             camera: camState,
             lighting: lightState,
-            hiddenLayerNames: hiddenNames
+            hiddenLayerNames: hiddenNames,
+            milluminBoardName: milluminBoardName,
+            milluminCues: milluminCues.isEmpty ? nil : milluminCues,
+            activeMilluminCueIndex: activeMilluminCueIndex,
+            cameraBookmarks: cameraBookmarks.isEmpty ? nil : cameraBookmarks
         )
     }
 
     func applySSKPProject(_ project: SSKPProject) {
+        let wasRecording = isRecordingOrApplyingUndo
+        isRecordingOrApplyingUndo = true
+        defer { isRecordingOrApplyingUndo = wasRecording }
+
         if let hiddenNames = project.hiddenLayerNames, let skp {
             let hiddenSet = Set(hiddenNames)
             layerVisible = skp.layers.map { !hiddenSet.contains($0.name) }
@@ -2788,6 +3227,14 @@ final class DocumentModel {
             if let refLux = lighting.photometricReferenceLux {
                 photometricReferenceLux = refLux
             }
+            if let aoOn = lighting.ambientOcclusionEnabled {
+                ambientOcclusionEnabled = aoOn
+                viewport.ambientOcclusionEnabled = aoOn
+            }
+            if let aoInt = lighting.ambientOcclusionIntensity {
+                ambientOcclusionIntensity = aoInt
+                viewport.ambientOcclusionIntensity = CGFloat(aoInt)
+            }
             lightingMode = (lighting.lightingMode == "point") ? .point : .sun
             if let scene {
                 scene.showsEdges = showsEdges
@@ -2805,7 +3252,9 @@ final class DocumentModel {
             }
         }
         if let cam = project.camera, isReady {
-            setPerspective(cam.isPerspective)
+            // Restore camera projection directly without polluting global Preferences.isPerspective.
+            isPerspective = cam.isPerspective
+            viewport.isPerspective = cam.isPerspective
             setCameraFOV(cam.fovDegrees)
             setCameraExposure(cam.exposureOffset)
             if !cam.isPerspective {
@@ -2813,10 +3262,62 @@ final class DocumentModel {
             }
             setCameraLookAt(position: cam.position, target: cam.target, animated: false)
         }
+        milluminBoardName = project.milluminBoardName
+        milluminCues = project.milluminCues ?? []
+        activeMilluminCueIndex = project.activeMilluminCueIndex
+        cameraBookmarks = project.cameraBookmarks ?? []
         videoProjectors = project.projectors
         selectedVideoProjectorIndex = 0
         selectedVideoProjectorIndices = videoProjectors.isEmpty ? [] : [0]
+        hasUnsavedSSKPChanges = false
         syncProjectorsToScene()
+    }
+
+    func addCameraBookmark(name: String? = nil) {
+        guard isReady else { return }
+        syncCameraStateFromViewport()
+        let label = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = (label?.isEmpty == false) ? label! : L("Point de vue \(cameraBookmarks.count + 1)", "Viewpoint \(cameraBookmarks.count + 1)")
+        let state = SSKPProject.CameraState(
+            position: cameraPosition,
+            target: cameraTarget,
+            fovDegrees: cameraFOV,
+            isPerspective: isPerspective,
+            orthoScale: cameraOrthoScale,
+            exposureOffset: cameraExposure
+        )
+        recordUndoable(L("Ajouter point de vue", "Add Viewpoint")) {
+            cameraBookmarks.append(SSKPProject.CameraBookmark(name: finalName, camera: state))
+            hasUnsavedSSKPChanges = true
+        }
+    }
+
+    func selectCameraBookmark(at index: Int, slow: Bool = false) {
+        guard isReady, cameraBookmarks.indices.contains(index) else { return }
+        let cam = cameraBookmarks[index].camera
+        recordUndoable(L("Point de vue : \(cameraBookmarks[index].name)", "Viewpoint: \(cameraBookmarks[index].name)"), restoresCameraPose: true) {
+            isPerspective = cam.isPerspective
+            viewport.isPerspective = cam.isPerspective
+            viewport.fieldOfView = cam.fovDegrees
+            viewport.exposureOffset = cam.exposureOffset
+            if !cam.isPerspective {
+                viewport.orthographicScale = cam.orthoScale
+            }
+            let dir = cam.target - cam.position
+            let dist = max(simd_length(dir), 0.05)
+            let (yaw, pitch) = CameraRig.orientation(forward: dir, up: SIMD3<Float>(0, 0, 1))
+            let pose = CameraRig.Pose(position: cam.position, yaw: yaw, pitch: pitch, distance: dist)
+            viewport.rig.glide(to: pose, orthographicScale: cam.isPerspective ? nil : Double(cam.orthoScale), duration: slow ? 3.5 : 0.35)
+            syncCameraStateFromViewport()
+        }
+    }
+
+    func removeCameraBookmark(at index: Int) {
+        guard cameraBookmarks.indices.contains(index) else { return }
+        recordUndoable(L("Supprimer point de vue", "Remove Viewpoint")) {
+            cameraBookmarks.remove(at: index)
+            hasUnsavedSSKPChanges = true
+        }
     }
 
     func saveSSKPProject() {
@@ -2852,6 +3353,9 @@ final class DocumentModel {
         do {
             try project.write(to: url)
             sskpURL = url
+            hasUnsavedSSKPChanges = false
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            onSSKPURLChanged?(url)
             flash(L("Projet enregistré : \(url.lastPathComponent)", "Project saved: \(url.lastPathComponent)"))
             return true
         } catch {
@@ -2944,7 +3448,12 @@ final class DocumentModel {
 
     func renderVectorPDF(pageSize: CGSize? = nil) -> Data? {
         guard isReady else { return nil }
-        return VectorPDFExporter.renderPDF(from: viewport, visibleLayers: layerVisible, pageSize: pageSize)
+        let segment: (start: SIMD3<Float>, end: SIMD3<Float>, label: String)? = {
+            guard let s = measureStart, let e = activeMeasureEnd else { return nil }
+            let d = simd_distance(s.position, e.position)
+            return (s.position, e.position, DocumentModel.formatDistance(d))
+        }()
+        return VectorPDFExporter.renderPDF(from: viewport, visibleLayers: layerVisible, pageSize: pageSize, measurementSegment: segment)
     }
 
     func exportVectorPDF() {
@@ -3061,6 +3570,455 @@ final class DocumentModel {
 
     func stopSyphonOutput() {
         viewport.stopSyphonOutput()
+    }
+
+    // MARK: - SpaceNavigator / SpaceMouse
+
+    func setSpaceMouseMode(_ mode: SpaceMouseMode) {
+        Preferences.spaceMouseMode = mode
+        let sm = SpaceMouseController.shared
+        spaceMouseMode = sm.mode
+        spaceMouseEffectiveMode = sm.effectiveMode
+        switch mode {
+        case .orbit:
+            flash(L("SpaceMouse : Orbite autour de la cible (ORB)", "SpaceMouse: Target Orbit (ORB)"))
+        case .cameraFly:
+            flash(L("SpaceMouse : Survol libre 6 axes (6D)", "SpaceMouse: 6-DoF Free Fly (6D)"))
+        }
+    }
+
+    func toggleSpaceMouseMode() {
+        setSpaceMouseMode(spaceMouseMode == .orbit ? .cameraFly : .orbit)
+    }
+
+    // MARK: - PS4 DualShock 4 / PS5 DualSense
+
+    func setDualShockLayer(_ layer: DualShockControlLayer) {
+        DualShockController.shared.setControlLayer(layer)
+        dualShockLayer = layer
+        viewport.rig.dualShockLayer = layer
+        if layer != .scenicSculpt {
+            dualShockSculptAnalog = .zero
+        }
+        flash("PS4 : \(layer.displayName)")
+    }
+
+    func cycleDualShockLayer() {
+        DualShockController.shared.cycleControlLayer()
+        dualShockLayer = DualShockController.shared.activeLayer
+        viewport.rig.dualShockLayer = dualShockLayer
+        if dualShockLayer != .scenicSculpt {
+            dualShockSculptAnalog = .zero
+        }
+        flash("PS4 : \(dualShockLayer.displayName)")
+    }
+
+    func setDualShockSpeedGear(_ gear: DualShockSpeedGear) {
+        Preferences.dualShockSpeedGear = gear
+        dualShockSpeedGear = gear
+        viewport.rig.dualShockSpeedGear = gear
+        flash(L("Allure manette PS4 : \(gear.displayName)", "PS4 Controller Speed: \(gear.displayName)"))
+    }
+
+    func toggleDualShockHUDHelp() {
+        DualShockController.shared.isHUDHelpVisible.toggle()
+        showDualShockHUDHelp = DualShockController.shared.isHUDHelpVisible
+    }
+
+    func setDualShockAllowBackground(_ enabled: Bool) {
+        Preferences.dualShockAllowBackground = enabled
+        dualShockAllowBackground = enabled
+        flash(enabled
+            ? L("Manette PS4 active en arrière-plan", "PS4 controller active in background")
+            : L("Manette PS4 limitée au premier plan", "PS4 controller foreground only"))
+    }
+
+    func setDualShockDarkStageLED(_ enabled: Bool) {
+        Preferences.dualShockDarkStageLED = enabled
+        dualShockDarkStageLED = enabled
+        flash(enabled
+            ? L("Manette PS4 : Mode Régie Noire (LED éteinte)", "PS4 Controller: Dark Stage Mode (LED off)")
+            : L("Manette PS4 : Barre LED studio active", "PS4 Controller: Studio lightbar active"))
+    }
+
+    func setDualShockHapticsEnabled(_ enabled: Bool) {
+        Preferences.dualShockHapticsEnabled = enabled
+        dualShockHapticsEnabled = enabled
+    }
+
+    func stopDualShockSculpting() {
+        dualShockSculptTimer?.invalidate()
+        dualShockSculptTimer = nil
+        dualShockSculptAnalog = .zero
+        dualShockSculptMoveServo.reset()
+        dualShockSculptRightServo.reset()
+        dualShockSculptGyroServo.reset()
+        dualShockTouchpadAimChannel.reset(omega: 18.0)
+    }
+
+    @discardableResult
+    private func ensureSelectedProjectorIndicesForDualShock() -> [Int] {
+        guard !videoProjectors.isEmpty else { return [] }
+        let valid = selectedVideoProjectorIndices.sorted().filter { videoProjectors.indices.contains($0) }
+        if !valid.isEmpty {
+            return valid
+        }
+        let fallback = videoProjectors.indices.contains(selectedVideoProjectorIndex) ? selectedVideoProjectorIndex : 0
+        selectedVideoProjectorIndex = fallback
+        selectedVideoProjectorIndices = [fallback]
+        return [fallback]
+    }
+
+    private var dualShockSculptTargets: (
+        move: SIMD3<Float>,
+        rightStick: SIMD2<Float>,
+        gyroDegPerSec: SIMD2<Float>
+    ) {
+        guard dualShockLayer == .scenicSculpt, !videoProjectors.isEmpty, !dualShockSculptAnalog.isZero else {
+            return (.zero, .zero, .zero)
+        }
+        let a = dualShockSculptAnalog
+        let gearMult = dualShockSpeedGear.multiplier
+        let moveSpeed = max(viewport.rig.baseSpeed * 1.10, 1.2) * gearMult
+        let move = SIMD3<Float>(
+            a.leftStick.x,
+            a.leftStick.y,
+            a.rightTrigger - a.leftTrigger
+        ) * moveSpeed
+        let right = a.rightStick * gearMult
+        let gyro: SIMD2<Float>
+        if a.isGyroClutchHeld {
+            let turnRightRad = -(a.gyroRate.z + 0.35 * a.gyroRate.y)
+            let tiltUpRad = a.gyroRate.x
+            let degScale: Float = (180.0 / .pi) * 0.45 * gearMult
+            gyro = SIMD2<Float>(turnRightRad * degScale, tiltUpRad * degScale)
+        } else {
+            gyro = .zero
+        }
+        return (move, right, gyro)
+    }
+
+    var hasActiveDualShockSculpt: Bool {
+        let t = dualShockSculptTargets
+        return dualShockSculptMoveServo.isActive(target: t.move, epsilon: 1e-3)
+            || dualShockSculptRightServo.isActive(target: t.rightStick, epsilon: 1e-3)
+            || dualShockSculptGyroServo.isActive(target: t.gyroDegPerSec, epsilon: 1e-3)
+            || dualShockTouchpadAimChannel.isActive(epsilon: 1e-4)
+    }
+
+    func handleDualShockSculptInput(
+        analog: DualShockAnalogState,
+        layer: DualShockControlLayer,
+        speedGear: DualShockSpeedGear
+    ) {
+        dualShockLayer = layer
+        dualShockSpeedGear = speedGear
+        dualShockSculptAnalog = (layer == .scenicSculpt) ? analog : .zero
+        startDualShockSculptTicking()
+    }
+
+    func handleDualShockTouchpadOneFinger(
+        delta: SIMD2<Float>,
+        layer: DualShockControlLayer,
+        speedGear: DualShockSpeedGear
+    ) {
+        let gearMult = speedGear.multiplier
+        if !videoProjectors.isEmpty {
+            let aimDeg = SIMD2<Float>(delta.x * 55.0 * gearMult, delta.y * 42.0 * gearMult)
+            guard simd_length_squared(aimDeg) > 1e-10 else { return }
+            dualShockTouchpadAimChannel.addImpulse(aimDeg, dragOmega: 18.0, time: nil)
+            startDualShockSculptTicking()
+        } else {
+            viewport.rig.enqueueFineOrbit(yaw: -delta.x * 1.6 * gearMult, pitch: delta.y * 1.2 * gearMult)
+        }
+    }
+
+    func handleDualShockTouchpadTwoFingerY(
+        deltaY: Float,
+        layer: DualShockControlLayer,
+        speedGear: DualShockSpeedGear
+    ) {
+        guard abs(deltaY) > 1e-5 else { return }
+        let gearGain: Float = (speedGear == .velvet) ? 0.45 : ((speedGear == .fast) ? 1.6 : 1.0)
+        if !videoProjectors.isEmpty {
+            let indices = ensureSelectedProjectorIndicesForDualShock()
+            guard !indices.isEmpty else { return }
+            let dInt = deltaY * 1.8 * gearGain
+            recordUndoable(L("Intensité projecteur (pavé PS4)", "Projector Intensity (PS4 Touchpad)"), coalesceKey: "ps4-master-intensity") {
+                for idx in indices {
+                    videoProjectors[idx].intensity = min(max(videoProjectors[idx].intensity + dInt, 0.0), 3.0)
+                }
+                syncProjectorsToScene()
+            }
+        } else {
+            setCameraExposure(cameraExposure + deltaY * 2.4 * gearGain)
+        }
+    }
+
+    func handleDualShockAction(_ action: DualShockAction, layer: DualShockControlLayer) {
+        switch action {
+        case .previousPresetOrScene:
+            if let count = skp?.scenes.count, count > 0 {
+                previousScene()
+            } else if !milluminCues.isEmpty {
+                previousMilluminCue()
+            }
+
+        case .nextPresetOrScene:
+            if let count = skp?.scenes.count, count > 0 {
+                nextScene()
+            } else if !milluminCues.isEmpty {
+                nextMilluminCue()
+            }
+
+        case .dpadLeftTap:
+            selectAdjacentProjector(step: -1)
+
+        case .dpadRightTap:
+            selectAdjacentProjector(step: 1)
+
+        case .touchpadClick:
+            toggleActiveProjectorsFromTouchpad()
+
+        case .toggleHUDHelp:
+            toggleDualShockHUDHelp()
+
+        case .buttonSouthCross:
+            if layer == .scenicSculpt {
+                guard !ensureSelectedProjectorIndicesForDualShock().isEmpty else { return }
+                aimSelectedProjectorStraightDown()
+                flash(L("Douche verticale 90°", "Straight down 90°"))
+            } else {
+                resetView()
+            }
+
+        case .buttonEastCircle:
+            if layer == .scenicSculpt {
+                guard !ensureSelectedProjectorIndicesForDualShock().isEmpty else { return }
+                lookThroughSelectedProjector()
+                flash(L("Vue depuis le projecteur", "Looking through projector"))
+            } else {
+                zoomExtents()
+            }
+
+        case .buttonWestSquare:
+            if layer == .scenicSculpt {
+                let indices = ensureSelectedProjectorIndicesForDualShock()
+                guard !indices.isEmpty else { return }
+                let shouldEnable = indices.contains(where: { !videoProjectors[$0].isEnabled })
+                setSelectedVideoProjectorsEnabled(shouldEnable)
+                flash(shouldEnable
+                    ? L("Projecteur sélectionné allumé", "Selected projector on")
+                    : L("Projecteur sélectionné coupé", "Selected projector off"))
+            } else {
+                cycleShadingStyle()
+            }
+
+        case .buttonNorthTriangle:
+            if layer == .scenicSculpt {
+                guard !ensureSelectedProjectorIndicesForDualShock().isEmpty else { return }
+                mirrorSelectedProjectorsAcrossStage(axisX: 0)
+                flash(L("Symétrie plateau Jardin ↔ Cour", "Mirrored across stage X = 0"))
+            } else {
+                toggleProjectorFrustumsFromController()
+            }
+
+        case .dpadUpTap, .dpadDownTap:
+            break
+        }
+    }
+
+    private func selectAdjacentProjector(step: Int) {
+        guard !videoProjectors.isEmpty else { return }
+        let count = videoProjectors.count
+        let current = videoProjectors.indices.contains(selectedVideoProjectorIndex) ? selectedVideoProjectorIndex : 0
+        let next = ((current + step) % count + count) % count
+        selectVideoProjector(next)
+        flash("\(next + 1)/\(count) · \(videoProjectors[next].name)")
+    }
+
+    private func toggleActiveProjectorsFromTouchpad() {
+        guard !videoProjectors.isEmpty else { return }
+        let currentlyEnabled = Set(videoProjectors.filter(\.isEnabled).map(\.id))
+        if !currentlyEnabled.isEmpty {
+            savedActiveProjectorIDsForTouchpadToggle = currentlyEnabled
+            recordUndoable(L("Couper les projecteurs actifs", "Mute Active Projectors")) {
+                for i in videoProjectors.indices {
+                    videoProjectors[i].isEnabled = false
+                }
+                syncProjectorsToScene()
+            }
+            flash(L("Projecteurs actifs masqués", "Active projectors muted"))
+        } else {
+            let restoreSet = savedActiveProjectorIDsForTouchpadToggle
+            recordUndoable(L("Rétablir les projecteurs actifs", "Restore Active Projectors")) {
+                for i in videoProjectors.indices {
+                    if let restoreSet, !restoreSet.isEmpty {
+                        videoProjectors[i].isEnabled = restoreSet.contains(videoProjectors[i].id)
+                    } else {
+                        videoProjectors[i].isEnabled = true
+                    }
+                }
+                syncProjectorsToScene()
+            }
+            flash(L("Projecteurs actifs rétablis", "Active projectors restored"))
+        }
+    }
+
+    private func cycleShadingStyle() {
+        let all = ShadingStyle.allCases
+        let currentIdx = all.firstIndex(of: shadingStyle) ?? 0
+        let next = all[(currentIdx + 1) % all.count]
+        setShadingStyle(next)
+        let styleLabel: String
+        switch next {
+        case .textured: styleLabel = L("Texturé (PBR)", "Textured (PBR)")
+        case .clay: styleLabel = L("Maquette blanche", "White Clay")
+        case .xray: styleLabel = L("Rayons X", "X-Ray")
+        case .wireframe: styleLabel = L("Filaire", "Wireframe")
+        }
+        flash(L("Style : \(styleLabel)", "Style: \(styleLabel)"))
+    }
+
+    private func toggleProjectorFrustumsFromController() {
+        guard !videoProjectors.isEmpty else { return }
+        let anyHidden = videoProjectors.contains(where: { !$0.showsFrustum })
+        recordUndoable(L("Faisceaux 3D projecteurs", "Projector 3D Frustums")) {
+            for i in videoProjectors.indices {
+                videoProjectors[i].showsFrustum = anyHidden
+            }
+            syncProjectorsToScene()
+        }
+        flash(anyHidden
+            ? L("Frustums 3D affichés", "3D frustums shown")
+            : L("Frustums 3D masqués", "3D frustums hidden"))
+    }
+
+    /// One 60–120 Hz ProMotion step of $C^2$ scenic sculpting & touchpad Pan/Tilt aim (`0 %` CPU idle when settled).
+    func stepDualShockSculpt(dt: Float) {
+        guard dt > 0 else { return }
+        let t = dualShockSculptTargets
+        let activeOmega: Float = (dualShockSpeedGear == .velvet) ? 4.0 : ((dualShockSpeedGear == .fast) ? 7.5 : 5.6)
+        let releaseOmega: Float = 4.6
+
+        let dMove = dualShockSculptMoveServo.step(
+            target: t.move,
+            omega: simd_length_squared(t.move) > 1e-6 ? activeOmega : releaseOmega,
+            dt: dt,
+            settleEpsilon: 1e-3
+        )
+        let dRight = dualShockSculptRightServo.step(
+            target: t.rightStick,
+            omega: simd_length_squared(t.rightStick) > 1e-6 ? activeOmega : releaseOmega,
+            dt: dt,
+            settleEpsilon: 1e-3
+        )
+        let dGyroDeg = dualShockSculptGyroServo.step(
+            target: t.gyroDegPerSec,
+            omega: simd_length_squared(t.gyroDegPerSec) > 1e-6 ? 6.5 : 5.0,
+            dt: dt,
+            settleEpsilon: 1e-3
+        )
+        let dTouchDeg = dualShockTouchpadAimChannel.isActive(epsilon: 1e-4)
+            ? dualShockTouchpadAimChannel.step(dt: dt, settleEpsilon: 1e-4)
+            : .zero
+
+        let hasMove = simd_length_squared(dMove) > 1e-10
+        let hasRight = simd_length_squared(dRight) > 1e-10
+        let hasAim = simd_length_squared(dGyroDeg + dTouchDeg) > 1e-8
+        guard hasMove || hasRight || hasAim else { return }
+
+        let indices = ensureSelectedProjectorIndicesForDualShock()
+        guard !indices.isEmpty else { return }
+
+        let totalAimDeg = dGyroDeg + dTouchDeg
+        // Capture a single Undo snapshot at the start of the sculpt gesture instead of deep-copying at 120 Hz.
+        if dualShockSculptUndoBefore == nil {
+            dualShockSculptUndoBefore = captureUndoSnapshot()
+        }
+        for idx in indices {
+            if hasMove {
+                videoProjectors[idx].position += dMove
+                videoProjectors[idx].target += dMove
+            }
+            if hasRight {
+                let s = videoProjectors[idx].spec
+                let usesPanTilt = videoProjectors[idx].isStageLight
+                    || (s.maxLensShiftH <= 1e-4 && s.maxLensShiftV <= 1e-4)
+                if usesPanTilt {
+                    let pan = videoProjectors[idx].panDegrees + dRight.x * 32.0
+                    let tilt = videoProjectors[idx].tiltDegrees + dRight.y * 28.0
+                    videoProjectors[idx].setPanTilt(panDegrees: pan, tiltDegrees: tilt)
+                } else {
+                    if s.maxLensShiftH > 1e-4 {
+                        videoProjectors[idx].lensShiftH = simd_clamp(
+                            videoProjectors[idx].lensShiftH + dRight.x * 0.42,
+                            -s.maxLensShiftH,
+                            s.maxLensShiftH
+                        )
+                    }
+                    if s.maxLensShiftV > 1e-4 {
+                        videoProjectors[idx].lensShiftV = simd_clamp(
+                            videoProjectors[idx].lensShiftV + dRight.y * 0.42,
+                            -s.maxLensShiftV,
+                            s.maxLensShiftV
+                        )
+                    }
+                }
+            }
+            if hasAim {
+                let pan = videoProjectors[idx].panDegrees + totalAimDeg.x
+                let tilt = videoProjectors[idx].tiltDegrees + totalAimDeg.y
+                videoProjectors[idx].setPanTilt(panDegrees: pan, tiltDegrees: tilt)
+            }
+        }
+        syncProjectorsToScene()
+    }
+
+    private func commitDualShockSculptUndoIfNeeded() {
+        guard let before = dualShockSculptUndoBefore else { return }
+        dualShockSculptUndoBefore = nil
+        let after = captureUndoSnapshot()
+        guard before != after else { return }
+        undoStack.append(UndoEntry(
+            actionName: L("Sculpture manette PS4", "PS4 Controller Sculpt"),
+            coalesceKey: "ps4-sculpt",
+            timestamp: Date().timeIntervalSinceReferenceDate,
+            restoresCameraPose: false,
+            before: before,
+            after: after
+        ))
+        if undoStack.count > Self.maxUndoLevels {
+            undoStack.removeFirst(undoStack.count - Self.maxUndoLevels)
+        }
+        redoStack.removeAll()
+    }
+
+    private func startDualShockSculptTicking() {
+        guard dualShockSculptTimer == nil, hasActiveDualShockSculpt else { return }
+        dualShockLastSculptTick = CACurrentMediaTime()
+        let screenFPS = viewport.window?.screen?.maximumFramesPerSecond
+            ?? NSScreen.screens.map(\.maximumFramesPerSecond).max()
+            ?? 60
+        let fps = Double(max(60, screenFPS))
+        let timer = Timer(timeInterval: 1.0 / fps, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.tickDualShockSculpt() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dualShockSculptTimer = timer
+    }
+
+    private func tickDualShockSculpt() {
+        let now = CACurrentMediaTime()
+        let rawDt = now - dualShockLastSculptTick
+        dualShockLastSculptTick = now
+        stepDualShockSculpt(dt: Float(min(max(rawDt, 1.0 / 240.0), 0.08)))
+        if !hasActiveDualShockSculpt {
+            commitDualShockSculptUndoIfNeeded()
+            dualShockSculptTimer?.invalidate()
+            dualShockSculptTimer = nil
+        }
     }
 }
 

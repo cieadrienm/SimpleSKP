@@ -5,7 +5,7 @@ public final class SimpleSKPMCPServer {
     let apiBase: String
     let version: String
 
-    public init(transport: @escaping Transport, apiBase: String = "http://127.0.0.1:17950", version: String = "1.4.0") {
+    public init(transport: @escaping Transport, apiBase: String = "http://127.0.0.1:17950", version: String = "1.5.0") {
         self.transport = transport
         self.apiBase = apiBase
         self.version = version
@@ -40,7 +40,7 @@ public final class SimpleSKPMCPServer {
                 "protocolVersion": params["protocolVersion"] as? String ?? "2024-11-05",
                 "capabilities": ["tools": [:] as [String: Any]],
                 "serverInfo": ["name": "simpleskp", "version": version],
-                "instructions": "Controls SimpleSKP, the native macOS 3D viewer for SketchUp (.skp) files (cie Adrien M). Call simpleskp_state first; open models with simpleskp_open; control the 3D camera (position, target, yaw, pitch, FOV, focal length mm, exposure, standard views) with simpleskp_camera; switch scenes and layers with simpleskp_scene and simpleskp_layers; adjust PBR/Clay/X-Ray shading, sun/point lights, SSAO, and backdrop with simpleskp_rendering; inspect the 3D viewport visually with simpleskp_snapshot.",
+                "instructions": "Controls SimpleSKP, the native macOS 3D viewer, video-projection & stage-lighting simulator (cie Adrien M) for .skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf, 3DGS (.ply/.splat/.spz), point clouds (.xyz/.pts/.pcd), and .sskp projects. Call simpleskp_state first; open models with simpleskp_open; control the 3D camera with simpleskp_camera; manage scenes and layers with simpleskp_scene and simpleskp_layers; configure shading, lighting, photometry, and Syphon with simpleskp_rendering; place and calibrate video projectors & stage lights with simpleskp_projector; import/recall Millumin lighting cues with simpleskp_millumin; cut sections with simpleskp_section; export technical sheets with simpleskp_techsheet; inspect visually with simpleskp_snapshot.",
             ]
         case "ping":
             result = [:]
@@ -113,11 +113,47 @@ public final class SimpleSKPMCPServer {
             return textResult(try call("POST", "/layers", body: args))
         case "simpleskp_rendering":
             return textResult(try call("POST", "/rendering", body: args))
+        case "simpleskp_projector":
+            return textResult(try call("POST", "/projector", body: args))
+        case "simpleskp_millumin":
+            return textResult(try call("POST", "/millumin", body: args))
+        case "simpleskp_section":
+            return textResult(try call("POST", "/section", body: args))
+        case "simpleskp_techsheet":
+            return textResult(try call("POST", "/techsheet", body: args))
         case "simpleskp_snapshot":
-            if (args["format"] as? String)?.lowercased() == "pdf" || args["path"] != nil {
-                return textResult(try call("POST", "/pdf", body: args))
+            let fmt = (args["format"] as? String)?.lowercased() ?? "png"
+            let savePath = (args["path"] as? String) ?? (args["outputPath"] as? String)
+            if fmt == "pdf" {
+                let response = try call("POST", "/pdf", body: args)
+                if response.status == 200 && response.contentType.lowercased().contains("application/pdf") {
+                    if let savePath, !savePath.isEmpty {
+                        let url = URL(fileURLWithPath: (savePath as NSString).expandingTildeInPath)
+                        try response.data.write(to: url, options: .atomic)
+                        let meta: [String: Any] = ["ok": true, "format": "pdf", "path": url.path, "bytes": response.data.count]
+                        let encoded = (try? json(meta)) ?? Data("{\"ok\":true}".utf8)
+                        return ["content": [["type": "text", "text": String(decoding: encoded, as: UTF8.self)]], "isError": false]
+                    }
+                    let meta: [String: Any] = [
+                        "ok": true,
+                        "format": "pdf",
+                        "bytes": response.data.count,
+                        "base64": response.data.base64EncodedString(),
+                    ]
+                    let encoded = (try? json(meta)) ?? Data("{\"ok\":true}".utf8)
+                    return ["content": [["type": "text", "text": String(decoding: encoded, as: UTF8.self)]], "isError": false]
+                }
+                return textResult(response)
             }
             let response = try call("GET", "/snapshot.png")
+            if let savePath, !savePath.isEmpty, response.status == 200,
+               !response.contentType.lowercased().contains("json") {
+                let url = URL(fileURLWithPath: (savePath as NSString).expandingTildeInPath)
+                try response.data.write(to: url, options: .atomic)
+                let meta: [String: Any] = ["ok": true, "format": "png", "path": url.path, "bytes": response.data.count]
+                let encoded = (try? json(meta)) ?? Data("{\"ok\":true}".utf8)
+                return ["content": [["type": "text", "text": String(decoding: encoded, as: UTF8.self)]], "isError": false]
+            }
             return imageResult(response, caption: "Snapshot of the SimpleSKP 3D viewport.")
         default:
             throw ProxyError.badArguments("unknown tool \(name)")

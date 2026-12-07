@@ -56,6 +56,9 @@ public enum DMXChannelRole: String, Codable, Sendable, Equatable, CaseIterable {
         let lowerType = (oflType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let lowerColor = (oflColor ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
+        if lowerName.contains("color macro") || lowerName.contains("colour macro") {
+            return .colorMacro
+        }
         // Ignore 16-bit fine channels, speed, curve/mode/delay/reset channels so they never override primary controls
         if lowerName.contains("fine") || lowerName.contains("speed") || lowerName.contains("delay") ||
            lowerName.contains("curve") || lowerName.contains("dimmer mod") || lowerName.contains("dimmer_mod") ||
@@ -69,7 +72,11 @@ public enum DMXChannelRole: String, Codable, Sendable, Equatable, CaseIterable {
             if lowerColor == "red" || lowerName.hasPrefix("red") { return .red }
             if lowerColor == "green" || lowerName.hasPrefix("green") { return .green }
             if lowerColor == "blue" || lowerName.hasPrefix("blue") { return .blue }
+            if lowerColor == "cyan" || lowerName.hasPrefix("cyan") { return .cyan }
+            if lowerColor == "magenta" || lowerName.hasPrefix("magenta") { return .magenta }
+            if lowerColor == "yellow" || lowerName.hasPrefix("yellow") { return .yellow }
             if lowerColor == "warm white" || lowerName.contains("warm white") || lowerName.contains("warmwhite") { return .warmWhite }
+            if lowerColor == "cold white" || lowerColor == "cool white" || lowerName.contains("cold white") || lowerName.contains("cool white") || lowerName.contains("coldwhite") || lowerName.contains("coolwhite") { return .coldWhite }
             if lowerColor == "amber" || lowerName.contains("amber") { return .amber }
             if lowerColor == "uv" || lowerName.contains("uv") { return .uv }
             if lowerColor.contains("white") || lowerName.contains("white") { return .white }
@@ -78,9 +85,13 @@ public enum DMXChannelRole: String, Codable, Sendable, Equatable, CaseIterable {
         if lowerName == "red" || lowerName.hasPrefix("red /") { return .red }
         if lowerName == "green" || lowerName.hasPrefix("green /") { return .green }
         if lowerName == "blue" || lowerName.hasPrefix("blue /") { return .blue }
+        if lowerName == "cyan" || lowerName.hasPrefix("cyan /") { return .cyan }
+        if lowerName == "magenta" || lowerName.hasPrefix("magenta /") { return .magenta }
+        if lowerName == "yellow" || lowerName.hasPrefix("yellow /") { return .yellow }
         if lowerName.contains("warm white") || lowerName.contains("warm_white") || lowerName == "intensitywarmwhite" { return .warmWhite }
         if lowerName.contains("cool white") || lowerName.contains("cold white") || lowerName.contains("cool_white") ||
-           lowerName.contains("cold_white") || lowerName == "white" || lowerName == "intensitycoldwhite" { return .white }
+           lowerName.contains("cold_white") || lowerName == "intensitycoldwhite" { return .coldWhite }
+        if lowerName == "white" { return .white }
         if lowerName.contains("amber") || lowerName == "intensityamber" { return .amber }
         if lowerName == "uv" { return .uv }
 
@@ -372,6 +383,38 @@ public struct ProjectorSpec: Identifiable, Codable, Equatable, Sendable {
         bodySize: SIMD3<Float>(0.700, 1.070, 0.418)
     )
 
+    /// Epson EB-L1755U + ELPLU03 — 3LCD Laser WUXGA 4K-enhancement projector (`15 000 lm`, `1920×1200` 16:10, short-throw zoom lens `0.48–0.57:1`, `H ±10 %`, `V ±24 %`).
+    public static let epsonEBL1755U_ELPLU03 = ProjectorSpec(
+        id: "epson-eb-l1755u-elplu03",
+        manufacturer: "Epson",
+        model: "EB-L1755U (ELPLU03)",
+        nativeWidth: 1920,
+        nativeHeight: 1200,
+        minThrowRatio: 0.48,
+        maxThrowRatio: 0.57,
+        defaultThrowRatio: 0.48,
+        maxLensShiftH: 0.10,
+        maxLensShiftV: 0.24,
+        lumens: 15000,
+        bodySize: SIMD3<Float>(0.586, 0.492, 0.211)
+    )
+
+    /// Epson EB-L1755U + ELPLU03S — 3LCD Laser WUXGA 4K-enhancement projector (`15 000 lm`, `1920×1200` 16:10, short-throw zoom lens `0.48–0.57:1`, `H ±10 %`, `V ±24 %`).
+    public static let epsonEBL1755U_ELPLU03S = ProjectorSpec(
+        id: "epson-eb-l1755u-elplu03s",
+        manufacturer: "Epson",
+        model: "EB-L1755U (ELPLU03S)",
+        nativeWidth: 1920,
+        nativeHeight: 1200,
+        minThrowRatio: 0.48,
+        maxThrowRatio: 0.57,
+        defaultThrowRatio: 0.48,
+        maxLensShiftH: 0.10,
+        maxLensShiftV: 0.24,
+        lumens: 15000,
+        bodySize: SIMD3<Float>(0.586, 0.492, 0.211)
+    )
+
     /// Showtec Performer Profile Mini — Compact 30W COB LED theatre profile spot (`1 500 lm`, 3200K warm white, zoom `19°–36°` / `1.54–3.00:1`, 4 framing shutters).
     public static let showtecPerformerProfileMini = ProjectorSpec(
         id: "showtec-performer-profile-mini",
@@ -595,6 +638,8 @@ public enum ProjectorCatalog {
         // Video Projectors
         .panasonicPTRQ32K_ETD75LE30,
         .panasonicPTRQ32K_ETD3LEW50,
+        .epsonEBL1755U_ELPLU03S,
+        .epsonEBL1755U_ELPLU03,
         .optomaZU920ST,
         .optomaZU920T,
         .optomaZU725TST,
@@ -667,6 +712,15 @@ public enum ProjectorCatalog {
         if normalized.contains("eurolite") || normalized.contains("pll") || normalized.contains("480") || normalized.contains("dalle") || normalized.contains("wash") {
             return .euroliteLEDPLL480QCL
         }
+        if normalized.contains("elplu03s") || normalized.contains("u03s") {
+            return .epsonEBL1755U_ELPLU03S
+        }
+        if normalized.contains("elplu03") || normalized.contains("u03") {
+            return .epsonEBL1755U_ELPLU03
+        }
+        if normalized.contains("1755") || normalized.contains("l1755") || normalized.contains("eb-l1755") {
+            return .epsonEBL1755U_ELPLU03S
+        }
         if normalized.contains("d3lew50") || normalized.contains("lew50") {
             return .panasonicPTRQ32K_ETD3LEW50
         }
@@ -687,6 +741,9 @@ public enum ProjectorCatalog {
         }
         if normalized.contains("406") {
             return .optomaZH406ST
+        }
+        if let oflSpec = OFLFixtureLibrary.shared.spec(forSlugID: id) {
+            return oflSpec
         }
         return .optomaZU920ST
     }
@@ -770,12 +827,22 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
     public var dmxChannelNames: [String]
     /// Ordered DMX channel roles for the active OFL mode (starting at `dmxChannel`).
     public var dmxChannelRoles: [DMXChannelRole]
+    /// Millumin stage light UID (used to match cues even when a light is renamed).
+    public var milluminUID: String?
+    /// Soft-edge blend widths per edge (`0.0 ... 0.5`, fraction of image width/height) for multi-VP overlapping blends.
+    public var blendLeft: Float
+    public var blendRight: Float
+    public var blendTop: Float
+    public var blendBottom: Float
+    /// Soft-edge blend gamma curve (`0.5 ... 4.0`, default `2.2`).
+    public var blendGamma: Float
 
     private enum CodingKeys: String, CodingKey {
         case id, name, specID, isEnabled, position, target, rollDegrees, throwRatio, lensShiftH, lensShiftV, intensity, reverbIntensity, pattern, customImagePath, liveSourceID, liveSourceName, showsFrustum
         case shutterTop, shutterBottom, shutterLeft, shutterRight, edgeSoftness, lightColor, whiteChannel
         case dmxUniverse, dmxChannel, dmxMode
-        case oflFixtureID, oflModeName, dmxChannelNames, dmxChannelRoles
+        case oflFixtureID, oflModeName, dmxChannelNames, dmxChannelRoles, milluminUID
+        case blendLeft, blendRight, blendTop, blendBottom, blendGamma
     }
 
     public init(
@@ -809,7 +876,13 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
         oflFixtureID: String? = nil,
         oflModeName: String? = nil,
         dmxChannelNames: [String] = [],
-        dmxChannelRoles: [DMXChannelRole] = []
+        dmxChannelRoles: [DMXChannelRole] = [],
+        milluminUID: String? = nil,
+        blendLeft: Float = 0.0,
+        blendRight: Float = 0.0,
+        blendTop: Float = 0.0,
+        blendBottom: Float = 0.0,
+        blendGamma: Float = 2.2
     ) {
         let resolvedSpec = ProjectorCatalog.spec(for: specID)
         self.id = id
@@ -857,13 +930,19 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
             }
         }
         self.whiteChannel = simd_clamp(whiteChannel, 0.0, 1.0)
-        self.dmxUniverse = max(0, min(15, dmxUniverse))
+        self.dmxUniverse = max(0, min(32767, dmxUniverse))
         self.dmxChannel = max(1, min(512, dmxChannel))
         self.dmxMode = dmxMode
         self.oflFixtureID = oflFixtureID
         self.oflModeName = oflModeName
         self.dmxChannelNames = dmxChannelNames
         self.dmxChannelRoles = dmxChannelRoles
+        self.milluminUID = milluminUID
+        self.blendLeft = simd_clamp(blendLeft, 0.0, 0.5)
+        self.blendRight = simd_clamp(blendRight, 0.0, 0.5)
+        self.blendTop = simd_clamp(blendTop, 0.0, 0.5)
+        self.blendBottom = simd_clamp(blendBottom, 0.0, 0.5)
+        self.blendGamma = simd_clamp(blendGamma, 0.5, 4.0)
     }
 
     public init(from decoder: Decoder) throws {
@@ -899,6 +978,12 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
         let oflMode = try c.decodeIfPresent(String.self, forKey: .oflModeName)
         let chanNames = try c.decodeIfPresent([String].self, forKey: .dmxChannelNames) ?? []
         let chanRoles = try c.decodeIfPresent([DMXChannelRole].self, forKey: .dmxChannelRoles) ?? []
+        let mUID = try c.decodeIfPresent(String.self, forKey: .milluminUID)
+        let bLeft = try c.decodeIfPresent(Float.self, forKey: .blendLeft) ?? 0.0
+        let bRight = try c.decodeIfPresent(Float.self, forKey: .blendRight) ?? 0.0
+        let bTop = try c.decodeIfPresent(Float.self, forKey: .blendTop) ?? 0.0
+        let bBottom = try c.decodeIfPresent(Float.self, forKey: .blendBottom) ?? 0.0
+        let bGamma = try c.decodeIfPresent(Float.self, forKey: .blendGamma) ?? 2.2
         self.init(
             id: id,
             name: name,
@@ -930,7 +1015,13 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
             oflFixtureID: oflID,
             oflModeName: oflMode,
             dmxChannelNames: chanNames,
-            dmxChannelRoles: chanRoles
+            dmxChannelRoles: chanRoles,
+            milluminUID: mUID,
+            blendLeft: bLeft,
+            blendRight: bRight,
+            blendTop: bTop,
+            blendBottom: bBottom,
+            blendGamma: bGamma
         )
     }
 
@@ -1018,7 +1109,7 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
                 }
             }
         default: // "dimmer1ch"
-            let dim = universeChannels[baseIdx]
+            let dim = simd_clamp(universeChannels[baseIdx], 0.0, 1.0)
             if abs(intensity - dim) > 0.002 {
                 intensity = dim
                 changed = true
@@ -1028,8 +1119,9 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
     }
 
     /// Applies named channel values from a Millumin cue (`FCLightStateMedia` dictionary, where keys are `"___Red"`, `"___Dimmer"`, etc., and values are either `0 ... 255` DMX bytes or `0.0 ... 1.0` normalized floats).
-    public mutating func applyMilluminCueValues(_ rawValues: [String: Float]) -> Bool {
-        let uses255Scale = rawValues.values.contains { $0 > 1.001 }
+    /// Pass `is255Scale: true` when the caller knows the cue values are in `0...255` DMX byte range (prevents DMX byte `1` from being mistaken for `100 %`).
+    public mutating func applyMilluminCueValues(_ rawValues: [String: Float], is255Scale: Bool? = nil) -> Bool {
+        let uses255Scale = is255Scale ?? rawValues.values.contains { $0 > 1.001 }
         let scale: Float = uses255Scale ? (1.0 / 255.0) : 1.0
         var roles: [DMXChannelRole] = []
         var vals: [Float] = []
@@ -1276,6 +1368,68 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
         return max(w * h, 0.001)
     }
 
+    /// Clamps optical, photometric, shutter, blend, and DMX fields to valid ranges (useful after remote HTTP/OSC edits).
+    public mutating func sanitize() {
+        let s = spec
+        if simd_distance(position, target) <= 1e-4 {
+            target = position + SIMD3<Float>(0, 5, 0)
+        }
+        throwRatio = simd_clamp(throwRatio, s.minThrowRatio, s.maxThrowRatio)
+        lensShiftH = simd_clamp(lensShiftH, -s.maxLensShiftH, s.maxLensShiftH)
+        lensShiftV = simd_clamp(lensShiftV, -s.maxLensShiftV, s.maxLensShiftV)
+        intensity = simd_clamp(intensity, 0.0, 3.0)
+        reverbIntensity = simd_clamp(reverbIntensity, 0.0, 2.5)
+        shutterTop = simd_clamp(shutterTop, 0.0, 1.0)
+        shutterBottom = simd_clamp(shutterBottom, 0.0, 1.0)
+        shutterLeft = simd_clamp(shutterLeft, 0.0, 1.0)
+        shutterRight = simd_clamp(shutterRight, 0.0, 1.0)
+        edgeSoftness = simd_clamp(edgeSoftness, 0.0, 1.0)
+        lightColor = simd_clamp(lightColor, .zero, SIMD3<Float>(repeating: 1.0))
+        whiteChannel = simd_clamp(whiteChannel, 0.0, 1.0)
+        dmxUniverse = max(0, min(32767, dmxUniverse))
+        dmxChannel = max(1, min(512, dmxChannel))
+        blendLeft = simd_clamp(blendLeft, 0.0, 0.5)
+        blendRight = simd_clamp(blendRight, 0.0, 0.5)
+        blendTop = simd_clamp(blendTop, 0.0, 0.5)
+        blendBottom = simd_clamp(blendBottom, 0.0, 0.5)
+        blendGamma = simd_clamp(blendGamma, 0.5, 4.0)
+    }
+
+    /// Physical pixel size in millimetres (`mm/px`) at distance `d` (defaults to `throwDistance`).
+    public func pixelPitchMM(atDistance d: Float? = nil) -> Float {
+        let widthM = projectedWidth(atDistance: d)
+        let nativeW = Float(max(spec.nativeWidth, 1))
+        return (widthM * 1000.0) / nativeW
+    }
+
+    /// Linear pixel density in pixels per metre (`px/m`) at distance `d` (defaults to `throwDistance`).
+    public func pixelsPerMeter(atDistance d: Float? = nil) -> Float {
+        let widthM = max(projectedWidth(atDistance: d), 0.001)
+        return Float(max(spec.nativeWidth, 1)) / widthM
+    }
+
+    /// Evaluates which catalog video projector + lens combinations can cover a target image width at a given throw distance.
+    public static func compatibleVideoProjectors(
+        forWidth widthMeters: Float,
+        atDistance distanceMeters: Float,
+        verticalOffsetMeters: Float = 0.0
+    ) -> [(spec: ProjectorSpec, requiredThrowRatio: Float, requiredShiftV: Float, lensShiftSaturated: Bool)] {
+        guard widthMeters > 0.05, distanceMeters > 0.05 else { return [] }
+        let reqTR = distanceMeters / widthMeters
+        var matches: [(ProjectorSpec, Float, Float, Bool)] = []
+        for spec in ProjectorCatalog.videoProjectorSpecs {
+            guard reqTR >= spec.minThrowRatio - 0.005 && reqTR <= spec.maxThrowRatio + 0.005 else { continue }
+            let imageHeight = widthMeters / spec.aspectRatio
+            let reqShiftV = imageHeight > 0.01 ? (verticalOffsetMeters / imageHeight) : 0
+            let saturated = abs(reqShiftV) > spec.maxLensShiftV + 0.005
+            matches.append((spec, reqTR, reqShiftV, saturated))
+        }
+        return matches.sorted { lhs, rhs in
+            if lhs.3 != rhs.3 { return !lhs.3 } // non-saturated first
+            return lhs.0.lumens > rhs.0.lumens
+        }
+    }
+
     /// Estimated optical transmission efficiency of the lens (`0.0 ... 1.0`),
     /// accounting for internal glass multi-coating transmission (~90%) and zoom-dependent aperture loss.
     public var lensTransmission: Float {
@@ -1485,6 +1639,102 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// Generates touring-ready technical implantation sheets (Markdown & CSV) listing all video projectors,
+/// stage lights, optical calculations (width, height, Lux, Nits, mm/px, px/m), DMX patches, and Millumin cues.
+public enum ProjectorTechnicalSheet {
+    public static func exportMarkdown(
+        title: String,
+        projectors: [VideoProjector],
+        surfaceDistances: [UUID: Float] = [:],
+        milluminBoardName: String? = nil,
+        milluminCues: [MilluminLightingCue] = []
+    ) -> String {
+        var lines: [String] = []
+        lines.append("# Fiche Technique Implantation — \(title)")
+        lines.append("")
+        let vps = projectors.filter { !$0.isStageLight }
+        let lights = projectors.filter { $0.isStageLight }
+
+        if !vps.isEmpty {
+            lines.append("## Vidéoprojecteurs (\(vps.count))")
+            lines.append("")
+            lines.append("| Nom | Modèle | Position (X, Y, Z m) | Pan / Tilt / Roll | Ratio | Lens Shift H/V | Dist. (m) | Image L×H (m) | Lux | Pitch (mm/px) | Densité (px/m) |")
+            lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+            for p in vps {
+                let d = surfaceDistances[p.id] ?? p.throwDistance
+                let posStr = String(format: "%.2f, %.2f, %.2f", p.position.x, p.position.y, p.position.z)
+                let rotStr = String(format: "%.1f° / %.1f° / %.0f°", p.panDegrees, p.tiltDegrees, p.rollDegrees)
+                let trStr = String(format: "%.2f:1", p.throwRatio)
+                let lsStr = String(format: "%+.0f%% / %+.0f%%", p.lensShiftH * 100, p.lensShiftV * 100)
+                let dStr = String(format: "%.2f", d)
+                let whStr = String(format: "%.2f × %.2f", p.projectedWidth(atDistance: d), p.projectedHeight(atDistance: d))
+                let luxStr = String(format: "%.0f lx", p.illuminanceLux(atDistance: d))
+                let pitchStr = String(format: "%.2f", p.pixelPitchMM(atDistance: d))
+                let densStr = String(format: "%.0f", p.pixelsPerMeter(atDistance: d))
+                lines.append("| \(p.name) | \(p.spec.displayName) | \(posStr) | \(rotStr) | \(trStr) | \(lsStr) | \(dStr) | \(whStr) | \(luxStr) | \(pitchStr) | \(densStr) |")
+            }
+            lines.append("")
+        }
+
+        if !lights.isEmpty {
+            lines.append("## Lumières de scène & Patch DMX (\(lights.count))")
+            lines.append("")
+            lines.append("| Nom | Projecteur / OFL | Mode | Univers | Canal DMX | Position (X, Y, Z m) | Ouverture | Dimmer | RGBW |")
+            lines.append("|---|---|---|---|---|---|---|---|---|")
+            for p in lights {
+                let posStr = String(format: "%.2f, %.2f, %.2f", p.position.x, p.position.y, p.position.z)
+                let fixtureLabel = p.oflFixtureID ?? p.spec.displayName
+                let modeLabel = p.oflModeName ?? p.dmxMode
+                let beamStr = String(format: "%.0f°", p.beamAngleDegrees)
+                let dimStr = String(format: "%.0f%%", p.intensity * 100)
+                let rgbwStr = String(format: "R%.0f G%.0f B%.0f W%.0f", p.lightColor.x * 100, p.lightColor.y * 100, p.lightColor.z * 100, p.whiteChannel * 100)
+                lines.append("| \(p.name) | \(fixtureLabel) | \(modeLabel) | U\(p.dmxUniverse) | \(p.dmxChannel) | \(posStr) | \(beamStr) | \(dimStr) | \(rgbwStr) |")
+            }
+            lines.append("")
+        }
+
+        if !milluminCues.isEmpty {
+            let board = milluminBoardName ?? "Millumin"
+            lines.append("## Conduite Lumière — \(board) (\(milluminCues.count) états)")
+            lines.append("")
+            lines.append("| # | Titre | Transition (s) | Projecteurs actifs |")
+            lines.append("|---|---|---|---|")
+            for cue in milluminCues {
+                let activeCount = cue.valuesByLightName.values.filter { $0.values.contains(where: { $0 > 0.001 }) }.count
+                lines.append(String(format: "| %d | %@ | %.2f | %d |", cue.columnIndex + 1, cue.title, cue.transitionDuration, activeCount))
+            }
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public static func exportCSV(projectors: [VideoProjector], surfaceDistances: [UUID: Float] = [:]) -> String {
+        var rows: [String] = [
+            "Name,Type,Model,PosX,PosY,PosZ,TargetX,TargetY,TargetZ,PanDeg,TiltDeg,RollDeg,ThrowRatio,BeamAngleDeg,LensShiftH,LensShiftV,DistanceM,WidthM,HeightM,Lux,Nits,PixelPitchMM,PixelsPerMeter,DMXUniverse,DMXChannel,DMXMode"
+        ]
+        for p in projectors {
+            let d = surfaceDistances[p.id] ?? p.throwDistance
+            let escapedName = "\"" + p.name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            let escapedModel = "\"" + (p.oflFixtureID ?? p.spec.displayName).replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            let kind = p.isStageLight ? "StageLight" : "VideoProjector"
+            rows.append(String(
+                format: "%@,%@,%@,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.1f,%.3f,%.1f,%.3f,%.3f,%.3f,%.3f,%.3f,%.1f,%.1f,%.3f,%.1f,%d,%d,%@",
+                escapedName, kind, escapedModel,
+                p.position.x, p.position.y, p.position.z,
+                p.target.x, p.target.y, p.target.z,
+                p.panDegrees, p.tiltDegrees, p.rollDegrees,
+                p.throwRatio, p.beamAngleDegrees,
+                p.lensShiftH, p.lensShiftV,
+                d, p.projectedWidth(atDistance: d), p.projectedHeight(atDistance: d),
+                p.illuminanceLux(atDistance: d), p.surfaceLuminanceNits(atDistance: d),
+                p.pixelPitchMM(atDistance: d), p.pixelsPerMeter(atDistance: d),
+                p.dmxUniverse, p.dmxChannel, p.oflModeName ?? p.dmxMode
+            ))
+        }
+        return rows.joined(separator: "\n") + "\n"
+    }
+}
+
 // MARK: - .sskp Project File Format
 
 /// Saved `.sskp` project file combining a 3D model reference (`.skp`, `.dwg`, `.dxf`, `.dae`, `.obj`) with
@@ -1547,6 +1797,8 @@ public struct SSKPProject: Codable, Equatable, Sendable {
         public var pointLights: [PointLightState]
         public var photometricSimulation: Bool?
         public var photometricReferenceLux: Float?
+        public var ambientOcclusionEnabled: Bool?
+        public var ambientOcclusionIntensity: Float?
 
         public init(
             lightingMode: String,
@@ -1562,7 +1814,9 @@ public struct SSKPProject: Codable, Equatable, Sendable {
             showsGrid: Bool,
             pointLights: [PointLightState],
             photometricSimulation: Bool? = nil,
-            photometricReferenceLux: Float? = nil
+            photometricReferenceLux: Float? = nil,
+            ambientOcclusionEnabled: Bool? = nil,
+            ambientOcclusionIntensity: Float? = nil
         ) {
             self.lightingMode = lightingMode
             self.sunAzimuthDegrees = sunAzimuthDegrees
@@ -1578,6 +1832,21 @@ public struct SSKPProject: Codable, Equatable, Sendable {
             self.pointLights = pointLights
             self.photometricSimulation = photometricSimulation
             self.photometricReferenceLux = photometricReferenceLux
+            self.ambientOcclusionEnabled = ambientOcclusionEnabled
+            self.ambientOcclusionIntensity = ambientOcclusionIntensity
+        }
+    }
+
+    /// Named user camera viewpoint saved inside an `.sskp` project (useful for `.glb`, `.fbx`, `.dwg`, `.ply`/3DGS files without SketchUp scenes).
+    public struct CameraBookmark: Identifiable, Codable, Equatable, Sendable {
+        public var id: UUID
+        public var name: String
+        public var camera: CameraState
+
+        public init(id: UUID = UUID(), name: String, camera: CameraState) {
+            self.id = id
+            self.name = name
+            self.camera = camera
         }
     }
 
@@ -1588,6 +1857,10 @@ public struct SSKPProject: Codable, Equatable, Sendable {
     public var camera: CameraState?
     public var lighting: LightingState?
     public var hiddenLayerNames: [String]?
+    public var milluminBoardName: String?
+    public var milluminCues: [MilluminLightingCue]?
+    public var activeMilluminCueIndex: Int?
+    public var cameraBookmarks: [CameraBookmark]?
 
     public init(
         formatVersion: Int = SSKPProject.currentFormatVersion,
@@ -1596,7 +1869,11 @@ public struct SSKPProject: Codable, Equatable, Sendable {
         projectors: [VideoProjector],
         camera: CameraState? = nil,
         lighting: LightingState? = nil,
-        hiddenLayerNames: [String]? = nil
+        hiddenLayerNames: [String]? = nil,
+        milluminBoardName: String? = nil,
+        milluminCues: [MilluminLightingCue]? = nil,
+        activeMilluminCueIndex: Int? = nil,
+        cameraBookmarks: [CameraBookmark]? = nil
     ) {
         self.formatVersion = formatVersion
         self.modelPath = modelPath
@@ -1605,6 +1882,10 @@ public struct SSKPProject: Codable, Equatable, Sendable {
         self.camera = camera
         self.lighting = lighting
         self.hiddenLayerNames = hiddenLayerNames
+        self.milluminBoardName = milluminBoardName
+        self.milluminCues = milluminCues
+        self.activeMilluminCueIndex = activeMilluminCueIndex
+        self.cameraBookmarks = cameraBookmarks
     }
 
     /// Computes a relative path from `baseDirectory` to `targetURL` when possible.

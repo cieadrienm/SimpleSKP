@@ -44,7 +44,21 @@ public enum SKPReader {
         progress: (@Sendable (Progress) -> Void)? = nil,
         isCancelled: @Sendable () -> Bool = { false }
     ) throws -> SKPModel {
+        var visitedSSKP = Set<URL>()
+        return try load(url, visitedSSKP: &visitedSSKP, progress: progress, isCancelled: isCancelled)
+    }
+
+    private static func load(
+        _ url: URL,
+        visitedSSKP: inout Set<URL>,
+        progress: (@Sendable (Progress) -> Void)?,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> SKPModel {
         if url.pathExtension.lowercased() == "sskp" {
+            let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+            guard visitedSSKP.insert(canonical).inserted else {
+                throw SKPError.unreadable(url)
+            }
             let project: SSKPProject
             do {
                 project = try SSKPProject.read(from: url)
@@ -52,7 +66,7 @@ public enum SKPReader {
                 throw SKPError.unreadable(url)
             }
             let modelURL = project.resolveModelURL(relativeTo: url)
-            return try load(modelURL, progress: progress, isCancelled: isCancelled)
+            return try load(modelURL, visitedSSKP: &visitedSSKP, progress: progress, isCancelled: isCancelled)
         }
         let fileInfo = try SKPFileInfo.read(url)
         if fileInfo.isCAD {
@@ -88,7 +102,10 @@ public enum SKPReader {
         let start = Date()
         var model: Ref = nil
         var status: Int32 = 0
-        let result = url.withUnsafeFileSystemRepresentation { f.SUModelCreateFromFileWithStatus(&model, $0!, &status) }
+        let result = url.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+            guard let ptr else { return 7 }
+            return f.SUModelCreateFromFileWithStatus(&model, ptr, &status)
+        }
         guard result == 0 else {
             // SU_ERROR_SERIALIZATION, SU_ERROR_MODEL_INVALID, SU_ERROR_MODEL_VERSION (common.h order)
             if [7, 12, 13].contains(result) { throw SKPError.unreadable(url) }

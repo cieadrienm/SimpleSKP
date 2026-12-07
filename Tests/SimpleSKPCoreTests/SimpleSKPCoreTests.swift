@@ -1,5 +1,6 @@
 import XCTest
 import simd
+import zlib
 @testable import SimpleSKPCore
 
 final class SimpleSKPCoreTests: XCTestCase {
@@ -806,6 +807,44 @@ final class SimpleSKPCoreTests: XCTestCase {
         XCTAssertEqual(ProjectorCatalog.spec(for: "ET-D3LEW50"), lew50)
     }
 
+    func testEpsonEBL1755ULensSpecs() {
+        let u03 = ProjectorSpec.epsonEBL1755U_ELPLU03
+        XCTAssertEqual(u03.manufacturer, "Epson")
+        XCTAssertEqual(u03.model, "EB-L1755U (ELPLU03)")
+        XCTAssertEqual(u03.lumens, 15000)
+        XCTAssertEqual(u03.nativeWidth, 1920)
+        XCTAssertEqual(u03.nativeHeight, 1200)
+        XCTAssertEqual(Double(u03.aspectRatio), 1.6, accuracy: 1e-4)
+        XCTAssertEqual(Double(u03.minThrowRatio), 0.48, accuracy: 1e-4)
+        XCTAssertEqual(Double(u03.maxThrowRatio), 0.57, accuracy: 1e-4)
+        XCTAssertEqual(Double(u03.maxLensShiftH), 0.10, accuracy: 1e-4)
+        XCTAssertEqual(Double(u03.maxLensShiftV), 0.24, accuracy: 1e-4)
+        XCTAssertEqual(u03.kind, .videoProjector)
+        XCTAssertFalse(u03.isStageLight)
+        XCTAssertEqual(Double(u03.bodySize.x), 0.586, accuracy: 1e-3)
+        XCTAssertEqual(Double(u03.bodySize.y), 0.492, accuracy: 1e-3)
+        XCTAssertEqual(Double(u03.bodySize.z), 0.211, accuracy: 1e-3)
+        XCTAssertEqual(ProjectorCatalog.spec(for: "ELPLU03"), u03)
+        XCTAssertEqual(ProjectorCatalog.spec(for: "epson-eb-l1755u-elplu03"), u03)
+
+        let u03s = ProjectorSpec.epsonEBL1755U_ELPLU03S
+        XCTAssertEqual(u03s.manufacturer, "Epson")
+        XCTAssertEqual(u03s.model, "EB-L1755U (ELPLU03S)")
+        XCTAssertEqual(u03s.lumens, 15000)
+        XCTAssertEqual(u03s.nativeWidth, 1920)
+        XCTAssertEqual(u03s.nativeHeight, 1200)
+        XCTAssertEqual(Double(u03s.aspectRatio), 1.6, accuracy: 1e-4)
+        XCTAssertEqual(Double(u03s.minThrowRatio), 0.48, accuracy: 1e-4)
+        XCTAssertEqual(Double(u03s.maxThrowRatio), 0.57, accuracy: 1e-4)
+        XCTAssertEqual(Double(u03s.maxLensShiftH), 0.10, accuracy: 1e-4)
+        XCTAssertEqual(Double(u03s.maxLensShiftV), 0.24, accuracy: 1e-4)
+        XCTAssertEqual(u03s.kind, .videoProjector)
+        XCTAssertFalse(u03s.isStageLight)
+        XCTAssertEqual(ProjectorCatalog.spec(for: "ELPLU03S"), u03s)
+        XCTAssertEqual(ProjectorCatalog.spec(for: "EB-L1755U"), u03s)
+        XCTAssertEqual(ProjectorCatalog.spec(for: "epson-eb-l1755u-elplu03s"), u03s)
+    }
+
     func testStageLightingSpecs() {
         let hero = ProjectorSpec.varytecHeroWash300FC
         XCTAssertEqual(hero.manufacturer, "Varytec")
@@ -1333,6 +1372,418 @@ final class SimpleSKPCoreTests: XCTestCase {
             XCTAssertGreaterThan(venue.materials.count, 5)
             XCTAssertTrue(venue.materials.contains(where: { $0.textureURL != nil }))
         }
+    }
+
+    // MARK: - Audit Lot 1–4 Regression & Feature Tests
+
+    func testMesh3DReaderExtractsBoundaryEdgesOnUnsharedQuadVertices() throws {
+        // Two triangles forming a flat 2x2 quad with DUPLICATE (unshared) vertices along the diagonal.
+        // Boundary extraction must weld by quantized 3D position and emit only the 4 perimeter edges (8 endpoints),
+        // never the interior diagonal.
+        let obj = """
+        v 0 0 0
+        v 2 0 0
+        v 2 2 0
+        v 0 0 0
+        v 2 2 0
+        v 0 2 0
+        f 1 2 3
+        f 4 5 6
+        """
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("test-unshared-quad-\(UUID().uuidString).obj")
+        try obj.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let model = try SKPReader.load(url)
+        XCTAssertEqual(model.stats.triangles, 2)
+        XCTAssertEqual(model.stats.edges, 4, "Flat coplanar quad with unshared vertices must produce exactly 4 boundary edges")
+    }
+
+    func testDMXRolesMillumin255ScaleAndArtNetMultiObserver() {
+        XCTAssertEqual(DMXChannelRole.classify(name: "Cyan"), .cyan)
+        XCTAssertEqual(DMXChannelRole.classify(name: "Magenta"), .magenta)
+        XCTAssertEqual(DMXChannelRole.classify(name: "Yellow"), .yellow)
+        XCTAssertEqual(DMXChannelRole.classify(name: "Cold White"), .coldWhite)
+        XCTAssertEqual(DMXChannelRole.classify(name: "Color Macro"), .colorMacro)
+
+        // Millumin 0..255 DMX byte value `1.0` must decode as ~1/255 (~0.0039), not 100%!
+        var light = VideoProjector(
+            name: "Wash 1",
+            specID: ProjectorSpec.euroliteLEDML56RGBW.id,
+            position: SIMD3<Float>(0, 0, 4),
+            target: SIMD3<Float>(0, 0, 0)
+        )
+        let changed = light.applyMilluminCueValues(["___Intensity": 1.0, "___Red": 128.0], is255Scale: true)
+        XCTAssertTrue(changed)
+        XCTAssertEqual(Double(light.intensity), 1.0 / 255.0, accuracy: 1e-4)
+        XCTAssertEqual(Double(light.lightColor.x), 128.0 / 255.0, accuracy: 1e-3)
+
+        // Art-Net packet with odd channel count pads to even length (Art-Net 4 spec)
+        let oddPkt = ArtNetReceiver.buildOpDmxPacket(universe: 100, sequence: 7, channels: [10, 20, 30])
+        let parsed = ArtNetReceiver.parseOpDmx(data: oddPkt, count: oddPkt.count)
+        XCTAssertEqual(parsed?.universe, 100)
+        XCTAssertEqual(parsed?.length, 4)
+        XCTAssertEqual(parsed?.value(forChannel: 3), 30)
+        XCTAssertEqual(parsed?.value(forChannel: 4), 0)
+
+        // High DMX universes (> 15) must survive sanitization
+        light.dmxUniverse = 1024
+        light.sanitize()
+        XCTAssertEqual(light.dmxUniverse, 1024)
+    }
+
+    func testOSCCodecSafetyAndComponentRanges() throws {
+        // NaN / Inf float arguments must not trap when accessing .intValue
+        XCTAssertNil(OSCCodec.Value.float(.nan).intValue)
+        XCTAssertNil(OSCCodec.Value.float(.infinity).intValue)
+        XCTAssertNil(OSCCodec.Value.float(-.infinity).intValue)
+        XCTAssertEqual(OSCCodec.Value.float(42.6).intValue, 43)
+
+        // Deeply nested #bundle must terminate safely without stack overflow
+        var nested = Data("#bundle\0".utf8) + Data(repeating: 0, count: 8)
+        for _ in 0..<20 {
+            var outer = Data("#bundle\0".utf8) + Data(repeating: 0, count: 8)
+            var len = UInt32(nested.count).bigEndian
+            withUnsafeBytes(of: &len) { outer.append(contentsOf: $0) }
+            outer.append(nested)
+            nested = outer
+        }
+        XCTAssertEqual(OSCCodec.decode(nested).count, 0)
+
+        // Per-component RANGE in OSCQueryTree
+        let spec = OSCQueryParameterSpec(
+            path: "/simpleskp/camera/orientation",
+            typeTag: "ff",
+            description: "Yaw Pitch",
+            componentRanges: [(min: -180, max: 180), (min: -89, max: 89)],
+            values: [0.0, -15.0]
+        )
+        let tree = OSCQueryTree.rootJSON(parameters: [spec], description: "SimpleSKP")
+        let node = try XCTUnwrap(OSCQueryTree.nodeJSON(at: "/simpleskp/camera/orientation", in: tree))
+        let ranges = try XCTUnwrap(node["RANGE"] as? [[String: Double]])
+        XCTAssertEqual(ranges.count, 2)
+        XCTAssertEqual(ranges[0]["MIN"], -180)
+        XCTAssertEqual(ranges[1]["MAX"], 89)
+    }
+
+    func testProjectorPixelPitchInverseLensTechSheetAndSSKPRoundTrip() throws {
+        var vp = VideoProjector(
+            name: "VP Face",
+            specID: ProjectorSpec.optomaZU920ST.id,
+            position: SIMD3<Float>(0, 0, 3.0),
+            target: SIMD3<Float>(0, 6.8, 3.0),
+            throwRatio: 0.68
+        )
+        // Width = 10.0 m across 1920 px -> ~5.208 mm/px, 192 px/m
+        XCTAssertEqual(Double(vp.pixelPitchMM()), 10_000.0 / 1920.0, accuracy: 1e-2)
+        XCTAssertEqual(Double(vp.pixelsPerMeter()), 192.0, accuracy: 0.5)
+
+        // Sanitize clamps NaN/out-of-range soft-edge & optics
+        vp.blendLeft = 0.8
+        vp.blendGamma = .nan
+        vp.sanitize()
+        XCTAssertLessThanOrEqual(vp.blendLeft, 0.5)
+        XCTAssertTrue(vp.blendGamma.isFinite)
+
+        // Inverse lens calculator: 5.5 m throw for 8.0 m width => ratio 0.6875 -> Optoma ZU920ST matches
+        let matches = VideoProjector.compatibleVideoProjectors(forWidth: 8.0, atDistance: 5.5)
+        XCTAssertTrue(matches.contains(where: { $0.spec.id == ProjectorSpec.optomaZU920ST.id }))
+
+        // Technical sheet Markdown & CSV export
+        let md = ProjectorTechnicalSheet.exportMarkdown(title: "Auditorium", projectors: [vp])
+        XCTAssertTrue(md.contains("VP Face"))
+        XCTAssertTrue(md.contains("mm/px"))
+        let csv = ProjectorTechnicalSheet.exportCSV(projectors: [vp])
+        XCTAssertTrue(csv.contains("VP Face"))
+        XCTAssertTrue(csv.contains("PixelPitchMM"))
+
+        // .sskp round-trip preserves Millumin cues, lighting AO, and camera bookmarks
+        let camState = SSKPProject.CameraState(position: SIMD3(0, -12, 3), target: SIMD3(0, 0, 2), fovDegrees: 42, isPerspective: true, orthoScale: 10, exposureOffset: 0)
+        let bookmark = SSKPProject.CameraBookmark(name: "FOH", camera: camState)
+        let cue = MilluminLightingCue(columnIndex: 1, title: "Tableau 1", valuesByLightName: ["Wash 1": ["___Intensity": 200]])
+        let lighting = SSKPProject.LightingState(
+            lightingMode: "sun",
+            sunAzimuthDegrees: -135,
+            sunElevationDegrees: 45,
+            sunIntensity: 1.0,
+            ambientIntensity: 0.7,
+            shadowsEnabled: true,
+            shadingStyle: "textured",
+            backdropStyle: "studioDark",
+            customBackdropColor: SIMD3(0.08, 0.09, 0.11),
+            showsEdges: true,
+            showsGrid: false,
+            pointLights: [],
+            ambientOcclusionEnabled: true,
+            ambientOcclusionIntensity: 1.25
+        )
+        let project = SSKPProject(
+            modelPath: "/tmp/scene.skp",
+            projectors: [vp],
+            lighting: lighting,
+            milluminBoardName: "Conduite",
+            milluminCues: [cue],
+            activeMilluminCueIndex: 0,
+            cameraBookmarks: [bookmark]
+        )
+        let jsonData = try project.encodeJSON()
+        let loaded = try SSKPProject.decodeJSON(from: jsonData)
+        XCTAssertEqual(loaded.milluminBoardName, "Conduite")
+        XCTAssertEqual(loaded.milluminCues?.count, 1)
+        XCTAssertEqual(loaded.cameraBookmarks?.first?.name, "FOH")
+        XCTAssertEqual(loaded.lighting?.ambientOcclusionEnabled, true)
+        XCTAssertEqual(Double(loaded.lighting?.ambientOcclusionIntensity ?? 0), 1.25, accuracy: 1e-4)
+    }
+
+    func testSPZv3QuaternionBitshiftAndInvalidFractionalBits() throws {
+        func gzipCompress(_ input: Data) throws -> Data {
+            var stream = z_stream()
+            let initStatus = deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+            XCTAssertEqual(initStatus, Z_OK)
+            defer { deflateEnd(&stream) }
+            var out = Data(count: max(64, input.count * 2))
+            let status: Int32 = input.withUnsafeBytes { inPtr in
+                out.withUnsafeMutableBytes { outPtr in
+                    stream.next_in = UnsafeMutablePointer<Bytef>(mutating: inPtr.bindMemory(to: Bytef.self).baseAddress!)
+                    stream.avail_in = uInt(input.count)
+                    stream.next_out = outPtr.bindMemory(to: Bytef.self).baseAddress!
+                    stream.avail_out = uInt(outPtr.count)
+                    return deflate(&stream, Z_FINISH)
+                }
+            }
+            XCTAssertEqual(status, Z_STREAM_END)
+            out.count = Int(stream.total_out)
+            return out
+        }
+
+        // 1. Valid SPZ v3 with 1 splat and iLargest = 3 (w largest, encoded in top 2 bits of byte 3: 0xC0)
+        var raw = Data()
+        var magic = UInt32(0x5053474E).littleEndian // "NGSP"
+        var version = UInt32(3).littleEndian
+        var numPoints = UInt32(1).littleEndian
+        withUnsafeBytes(of: &magic) { raw.append(contentsOf: $0) }
+        withUnsafeBytes(of: &version) { raw.append(contentsOf: $0) }
+        withUnsafeBytes(of: &numPoints) { raw.append(contentsOf: $0) }
+        raw.append(contentsOf: [0, 12, 0, 0]) // shDegree=0, fractionalBits=12, flags=0, reserved=0
+        // Position: 3 x 24-bit signed (1, 2, 3) * 4096
+        for v in [Int32(1 * 4096), Int32(2 * 4096), Int32(3 * 4096)] {
+            raw.append(UInt8(v & 0xFF))
+            raw.append(UInt8((v >> 8) & 0xFF))
+            raw.append(UInt8((v >> 16) & 0xFF))
+        }
+        raw.append(220) // alpha
+        raw.append(contentsOf: [128, 128, 128]) // rgb
+        raw.append(contentsOf: [120, 120, 120]) // scale
+        // Rotation v3: 4 bytes with top 2 bits of byte 3 == 3 (iLargest = 3 -> identity w = +1)
+        // Each 9-bit signed magnitude = 0 -> packed = (3 << 30) => bytes [0, 0, 0, 0xC0]
+        raw.append(contentsOf: [0x00, 0x00, 0x00, 0xC0])
+
+        let spzURL = FileManager.default.temporaryDirectory.appendingPathComponent("test-v3-\(UUID().uuidString).spz")
+        try gzipCompress(raw).write(to: spzURL)
+        defer { try? FileManager.default.removeItem(at: spzURL) }
+
+        let loaded = try SKPReader.load(spzURL)
+        XCTAssertEqual(loaded.stats.splats, 1)
+        let splat = try XCTUnwrap(loaded.splatCloud?.splats.first)
+        XCTAssertTrue(Float(splat.covAx).isFinite && Float(splat.covAx) > 0)
+
+        // 2. Corrupted fractionalBits = 40 must throw cleanly instead of shifting by >= 32
+        var bad = raw
+        bad[13] = 40
+        let badURL = FileManager.default.temporaryDirectory.appendingPathComponent("test-bad-\(UUID().uuidString).spz")
+        try gzipCompress(bad).write(to: badURL)
+        defer { try? FileManager.default.removeItem(at: badURL) }
+        XCTAssertThrowsError(try SKPReader.load(badURL))
+    }
+
+    func testGaussianSplatOutlierRobustBoundsAndFloat32Covariance() throws {
+        // Verify PackedSplat matches Metal's 44-byte packed_float3/packed_half4/packed_float3/packed_float3 layout
+        XCTAssertEqual(MemoryLayout<SKPModel.PackedSplat>.stride, 44)
+
+        // Build a synthetic binary 3DGS PLY with 200 tight splats in [-1, 1]^3 + 2 distant sky outliers at ±10000
+        // and sub-millimeter scales (exp(-7.5) ≈ 0.000553 -> cov ≈ 3.06e-7, which underflows Float16!).
+        let count = 202
+        let header = """
+        ply
+        format binary_little_endian 1.0
+        element vertex \(count)
+        property float x
+        property float y
+        property float z
+        property float f_dc_0
+        property float f_dc_1
+        property float f_dc_2
+        property float opacity
+        property float scale_0
+        property float scale_1
+        property float scale_2
+        property float rot_0
+        property float rot_1
+        property float rot_2
+        property float rot_3
+        end_header
+        """
+        var raw = Data(header.utf8)
+        raw.append(0x0A)
+        func appendFloat(_ v: Float) {
+            var bits = v.bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { raw.append(contentsOf: $0) }
+        }
+        for i in 0..<count {
+            let x: Float
+            let y: Float
+            let z: Float
+            if i == 0 {
+                x = 10_000; y = 10_000; z = 10_000
+            } else if i == 1 {
+                x = -10_000; y = -10_000; z = -10_000
+            } else {
+                let t = Float(i - 2) / 199.0 * 2.0 - 1.0
+                x = t; y = t * 0.5; z = t * 0.25
+            }
+            appendFloat(x); appendFloat(y); appendFloat(z)
+            appendFloat(0.5); appendFloat(0.5); appendFloat(0.5)
+            appendFloat(2.0) // opaque
+            appendFloat(-7.5); appendFloat(-7.5); appendFloat(-7.5) // scale ≈ 5.53e-4, cov ≈ 3.06e-7
+            appendFloat(1.0); appendFloat(0.0); appendFloat(0.0); appendFloat(0.0)
+        }
+
+        let plyURL = FileManager.default.temporaryDirectory.appendingPathComponent("test-outliers-\(UUID().uuidString).ply")
+        try raw.write(to: plyURL)
+        defer { try? FileManager.default.removeItem(at: plyURL) }
+
+        let model = try SKPReader.load(plyURL)
+        XCTAssertEqual(model.stats.splats, count)
+        // Quantile bounds must ignore the ±10,000 outliers and stay tight around [-1, 1]
+        let span = model.boundsMax - model.boundsMin
+        XCTAssertLessThan(span.x, 5.0, "X bounds must not be blown up by sky outliers")
+        XCTAssertLessThan(span.y, 5.0, "Y bounds must not be blown up by sky outliers")
+        XCTAssertLessThan(span.z, 5.0, "Z bounds must not be blown up by sky outliers")
+
+        // Sub-millimeter covariance (~3.06e-7) must be preserved accurately in Float32 (not underflowed to 0)
+        let splats = try XCTUnwrap(model.splatCloud?.splats)
+        let expectedCov = exp(-7.5 as Float) * exp(-7.5 as Float)
+        XCTAssertEqual(splats[100].covAx, expectedCov, accuracy: 1e-8)
+        XCTAssertEqual(splats[100].covBx, expectedCov, accuracy: 1e-8)
+        XCTAssertEqual(splats[100].covBz, expectedCov, accuracy: 1e-8)
+    }
+
+    func testSplatCropSphereBoxRotationAndLosslessExport() throws {
+        // 1. Build a synthetic 3DGS binary PLY with 4 anisotropic splats (in RDF -> Z-up: (x, z, -y))
+        // Z-up positions:
+        //   0: (0, 0, 0)     [inside sphere R=1.5 & box 2x2x2]
+        //   1: (1, 0, 0)     [inside sphere R=1.5 & box 2x2x2]
+        //   2: (0, 1, 0)     [inside sphere R=1.5 & box 2x2x2]
+        //   3: (5, 0, 0)     [outside both]
+        let zUpPts: [SIMD3<Float>] = [
+            SIMD3(0, 0, 0),
+            SIMD3(1, 0, 0),
+            SIMD3(0, 1, 0),
+            SIMD3(5, 0, 0),
+        ]
+        let header = """
+        ply
+        format binary_little_endian 1.0
+        element vertex \(zUpPts.count)
+        property float x
+        property float y
+        property float z
+        property float f_dc_0
+        property float f_dc_1
+        property float f_dc_2
+        property float opacity
+        property float scale_0
+        property float scale_1
+        property float scale_2
+        property float rot_0
+        property float rot_1
+        property float rot_2
+        property float rot_3
+        end_header
+        """
+        var raw = Data(header.utf8)
+        raw.append(0x0A)
+        func appendF(_ v: Float) {
+            var bits = v.bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { raw.append(contentsOf: $0) }
+        }
+        for p in zUpPts {
+            // Convert Z-up (x, y, z) -> RDF (x, -z, y)
+            appendF(p.x); appendF(-p.z); appendF(p.y)
+            appendF(0.4); appendF(0.6); appendF(0.8)
+            appendF(2.0)
+            // Anisotropic scale: elongated along X (0.5), thin along Y/Z (0.1)
+            appendF(log(0.5)); appendF(log(0.1)); appendF(log(0.1))
+            appendF(1.0); appendF(0.0); appendF(0.0); appendF(0.0)
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory
+        let srcURL = tmpDir.appendingPathComponent("test-edit-src-\(UUID().uuidString).ply")
+        let sphereURL = tmpDir.appendingPathComponent("test-edit-sphere-\(UUID().uuidString).ply")
+        let boxInvURL = tmpDir.appendingPathComponent("test-edit-boxinv-\(UUID().uuidString).ply")
+        try raw.write(to: srcURL)
+        defer {
+            try? FileManager.default.removeItem(at: srcURL)
+            try? FileManager.default.removeItem(at: sphereURL)
+            try? FileManager.default.removeItem(at: boxInvURL)
+        }
+
+        // Rotate +90° around Z (maps X -> +Y, Y -> -X) and crop with sphere R=1.5 around origin
+        var edit = SplatEditState()
+        edit.rotationPivot = .zero
+        edit.rotationDegrees = SIMD3<Float>(0, 0, 90)
+        edit.cropShape = .sphere
+        edit.cropCenter = .zero
+        edit.cropRadius = 1.5
+        let res = try SplatAndPointCloudExporter.export(sourceURL: srcURL, to: sphereURL, edit: edit)
+        XCTAssertEqual(res.inputCount, 4)
+        XCTAssertEqual(res.outputCount, 3)
+
+        // Reload exported PLY and verify rotated positions & rotated covariance (elongated axis moved X -> Y!)
+        let reloaded = try SKPReader.load(sphereURL)
+        XCTAssertEqual(reloaded.stats.splats, 3)
+        let splats = try XCTUnwrap(reloaded.splatCloud?.splats)
+        // Original (1, 0, 0) rotated +90° around Z -> (0, 1, 0); original (0, 1, 0) -> (-1, 0, 0)
+        XCTAssertTrue(splats.contains { simd_distance($0.position, SIMD3<Float>(0, 1, 0)) < 1e-3 })
+        XCTAssertTrue(splats.contains { simd_distance($0.position, SIMD3<Float>(-1, 0, 0)) < 1e-3 })
+        // Elongated covariance (0.5^2 = 0.25) should now be on Y (covBx) instead of X (covAx = 0.01)
+        XCTAssertEqual(splats[0].covAx, 0.01, accuracy: 1e-3)
+        XCTAssertEqual(splats[0].covBx, 0.25, accuracy: 1e-3)
+
+        // Inverted box crop (2x2x2 around origin) should keep ONLY the 1 outside splat at (5,0,0) -> (0,5,0)
+        edit.cropShape = .box
+        edit.cropBoxSize = SIMD3<Float>(2.5, 2.5, 2.5)
+        edit.cropInverted = true
+        let resInv = try SplatAndPointCloudExporter.export(sourceURL: srcURL, to: boxInvURL, edit: edit)
+        XCTAssertEqual(resInv.outputCount, 1)
+
+        // 2. Test Auto-Horizon PCA on a flat plane tilted by 30° around X
+        let tiltRad: Float = 30.0 * .pi / 180.0
+        let rTilt = simd_float3x3(simd_quatf(angle: tiltRad, axis: SIMD3<Float>(1, 0, 0)))
+        var planeSplats: [SKPModel.PackedSplat] = []
+        for ix in -5...5 {
+            for iy in -5...5 {
+                let p = rTilt * SIMD3<Float>(Float(ix), Float(iy), 0)
+                planeSplats.append(SKPModel.PackedSplat(
+                    position: p, colorR: 1, colorG: 1, colorB: 1, colorA: 1,
+                    covAx: 0.01, covAy: 0, covAz: 0, covBx: 0.01, covBy: 0, covBz: 0.01
+                ))
+            }
+        }
+        let planeCloud = SKPModel.SplatCloud(kind: .gaussianSplats, splats: planeSplats, shDegree: 0, shCoefficients: [], defaultPointRadius: 0.05, subBlocks: [])
+        let degs = SplatEditState.estimateAutoHorizonRotationDegrees(for: planeCloud, boundsMin: SIMD3(-10, -10, -10), boundsMax: SIMD3(10, 10, 10))
+        var levelEdit = SplatEditState()
+        levelEdit.rotationDegrees = degs
+        let leveledNormal = levelEdit.rotationMatrix3x3 * (rTilt * SIMD3<Float>(0, 0, 1))
+        XCTAssertGreaterThan(abs(leveledNormal.z), 0.999, "Auto-horizon must level the 30° tilted plane back to Z-up")
+    }
+
+    func testSimpleUpdaterSemverComparison() {
+        XCTAssertTrue(SimpleUpdater.isNewer(candidateVersion: "1.6.0", thanVersion: "1.5.0"))
+        XCTAssertTrue(SimpleUpdater.isNewer(candidateVersion: "v1.5.1", thanVersion: "1.5.0"))
+        XCTAssertFalse(SimpleUpdater.isNewer(candidateVersion: "1.5.0", thanVersion: "1.5.0"))
+        XCTAssertFalse(SimpleUpdater.isNewer(candidateVersion: "1.4.9", thanVersion: "1.5.0"))
+        XCTAssertTrue(SimpleUpdater.isNewer(candidateVersion: "1.5.0", candidateBuild: 2, thanVersion: "1.5.0", currentBuild: 1))
     }
 }
 

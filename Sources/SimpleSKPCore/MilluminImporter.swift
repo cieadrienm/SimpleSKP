@@ -196,7 +196,9 @@ public final class OFLFixtureLibrary: @unchecked Sendable {
     public static let shared = OFLFixtureLibrary()
 
     private let lock = NSLock()
+    private let scanLock = NSLock()
     private var fixturesByID: [String: OFLFixtureDefinition] = [:]
+    private var specsBySlugID: [String: ProjectorSpec] = [:]
     private var orderedFixtures: [OFLFixtureDefinition] = []
     private var didScanDisk = false
 
@@ -212,15 +214,27 @@ public final class OFLFixtureLibrary: @unchecked Sendable {
         return orderedFixtures
     }
 
+    /// Resolves a `ProjectorSpec` for any loaded OFL fixture by its synthesized `slugID` (e.g. `"ofl-eurolite-led-ml-56-rgbw"`).
+    public func spec(forSlugID slugID: String) -> ProjectorSpec? {
+        ensureScanned()
+        let key = slugID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        lock.lock()
+        defer { lock.unlock() }
+        return specsBySlugID[key]
+    }
+
     /// Forces a fresh scan of `~/Library/Millumin/Light-fixtures`.
     public func reload() {
+        scanLock.lock()
+        defer { scanLock.unlock() }
         lock.lock()
         didScanDisk = false
         fixturesByID.removeAll()
+        specsBySlugID.removeAll()
         orderedFixtures.removeAll()
         lock.unlock()
         registerBuiltInFixtures()
-        ensureScanned()
+        performScanLocked()
     }
 
     /// Resolves a Millumin `fixtureIdentifier` (such as `"varytec/hero-wash-300-fc"`, `"eurolite/led-ml-56-rgbw"`, `"millumin/Theatrical"`).
@@ -275,22 +289,37 @@ public final class OFLFixtureLibrary: @unchecked Sendable {
             lock.unlock()
             return
         }
-        didScanDisk = true
+        lock.unlock()
+
+        scanLock.lock()
+        defer { scanLock.unlock() }
+        performScanLocked()
+    }
+
+    private func performScanLocked() {
+        lock.lock()
+        if didScanDisk {
+            lock.unlock()
+            return
+        }
         lock.unlock()
 
         var directories: [URL] = []
+        if let customDir = ProcessInfo.processInfo.environment["SIMPLESKP_OFL_DIR"], !customDir.isEmpty {
+            directories.append(URL(fileURLWithPath: customDir))
+        }
         let homeDir = FileManager.default.homeDirectoryForCurrentUser
         directories.append(homeDir.appendingPathComponent("Library/Millumin/Light-fixtures"))
-        let adrienPath = URL(fileURLWithPath: "/Users/adrien/Library/Millumin/Light-fixtures")
-        if !directories.contains(adrienPath) {
-            directories.append(adrienPath)
-        }
         directories.append(URL(fileURLWithPath: "/Applications/Millumin5.app/Contents/Resources/ofl_millumin"))
         directories.append(URL(fileURLWithPath: "/Applications/Millumin4.app/Contents/Resources/ofl_millumin"))
 
         for dir in directories {
             scanDirectory(dir)
         }
+
+        lock.lock()
+        didScanDisk = true
+        lock.unlock()
     }
 
     /// Scans a directory containing `<manufacturer>/<fixture>.json` OFL files.
@@ -317,11 +346,13 @@ public final class OFLFixtureLibrary: @unchecked Sendable {
     }
 
     private func register(_ def: OFLFixtureDefinition) {
+        let builtSpec = def.toProjectorSpec()
         lock.lock()
         defer { lock.unlock() }
         let normKey = Self.normalizeIdentifier(def.id)
         fixturesByID[normKey] = def
         fixturesByID[def.id.lowercased()] = def
+        specsBySlugID[builtSpec.id.lowercased()] = builtSpec
         if let idx = orderedFixtures.firstIndex(where: { Self.normalizeIdentifier($0.id) == normKey }) {
             orderedFixtures[idx] = def
         } else {
@@ -456,10 +487,17 @@ public final class OFLFixtureLibrary: @unchecked Sendable {
                 if let chKey = item as? String {
                     slots.append(classifyChannelKey(chKey))
                 } else if let matrixDict = item as? [String: Any],
-                          let repeatFor = matrixDict["repeatFor"] as? [String],
-                          let templateChannels = matrixDict["channelOrder"] as? [String] {
+                          let templateChannels = (matrixDict["templateChannels"] as? [String]) ?? (matrixDict["channelOrder"] as? [String]) {
                     // Matrix / pixel ring expansion (e.g. Varytec Hero Wash 300 FC 26-channel mode)
-                    for pixelKey in repeatFor {
+                    let repeatKeys: [String]
+                    if let arr = matrixDict["repeatFor"] as? [String] {
+                        repeatKeys = arr
+                    } else if let single = matrixDict["repeatFor"] as? String {
+                        repeatKeys = [single]
+                    } else {
+                        repeatKeys = []
+                    }
+                    for pixelKey in repeatKeys {
                         for tpl in templateChannels {
                             let resolvedKey = tpl.replacingOccurrences(of: "$pixelKey", with: pixelKey)
                             slots.append(classifyChannelKey(resolvedKey))
@@ -998,11 +1036,12 @@ public struct MilluminStageLight: Identifiable, Sendable {
             oflFixtureID: oflFixture?.id ?? (fixtureIdentifier.isEmpty ? nil : fixtureIdentifier),
             oflModeName: oflMode?.name ?? (modeName.isEmpty ? nil : modeName),
             dmxChannelNames: chanNames,
-            dmxChannelRoles: chanRoles
+            dmxChannelRoles: chanRoles,
+            milluminUID: milluminUID
         )
 
         if !initialCueValues.isEmpty {
-            _ = projector.applyMilluminCueValues(initialCueValues)
+            _ = projector.applyMilluminCueValues(initialCueValues, is255Scale: true)
         }
 
         return projector
@@ -1089,15 +1128,15 @@ public enum MilluminImporter {
             return nil
         }
 
-        func extractNSArray(_ val: Any?) -> [Any] {
-            guard let v = val else { return [] }
+        func extractNSArray(_ val: Any?, depth: Int = 0) -> [Any] {
+            guard depth < 8, let v = val else { return [] }
             let resolved = resolveUID(v)
             if let dict = resolved as? [String: Any] {
                 if let objs = dict["NS.objects"] as? [Any] {
                     return objs.map { resolveUID($0) }
                 }
                 if let inner = dict["$0"] {
-                    return extractNSArray(inner)
+                    return extractNSArray(inner, depth: depth + 1)
                 }
             }
             return []
@@ -1157,9 +1196,12 @@ public enum MilluminImporter {
 
             var position = SIMD3<Float>(0, 0, 4.5)
             if let rawPos = extractFloat3(dict["positionInScene"]) {
+                // Only fall back to 4.5 m rigging height if the fixture was never positioned (exact origin 0,0,0).
+                // Preserve intentional floor-mounted / uplight positions (rawPos.y == 0 with non-zero X/Z).
+                let isUnplacedOrigin = abs(rawPos.x) < 1e-4 && abs(rawPos.y) < 1e-4 && abs(rawPos.z) < 1e-4
                 let skpX = rawPos.x
                 let skpY = -rawPos.z
-                let skpZ = rawPos.y > 0.05 ? rawPos.y : 4.5
+                let skpZ = isUnplacedOrigin ? 4.5 : rawPos.y
                 position = SIMD3<Float>(skpX, skpY, skpZ)
             }
 
@@ -1395,7 +1437,7 @@ public enum MilluminImporter {
         // Attach the first non-black cue's values (or first cue) as initialCueValues so imported lights immediately show their stage look
         if let firstActiveCue = cues.first(where: { cue in
             cue.valuesByLightName.values.contains(where: { dict in
-                dict.values.contains(where: { $0 > 1.0 })
+                dict.values.contains(where: { $0 > 0.001 })
             })
         }) ?? cues.first {
             for i in results.indices {

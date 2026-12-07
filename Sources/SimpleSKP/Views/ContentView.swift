@@ -29,12 +29,20 @@ struct ContentView: View {
                             .frame(width: ProjectorInspectorView.panelWidth)
                     }
                     .transition(.move(edge: .trailing).combined(with: .opacity))
+                } else if model.showSplatEditor && model.hasSplatCloud {
+                    HStack(spacing: 0) {
+                        Rectangle().fill(Theme.separator.swiftUI).frame(width: 1)
+                        SplatEditInspectorView(model: model)
+                            .frame(width: SplatEditInspectorView.panelWidth)
+                    }
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .animation(.spring(duration: 0.22, bounce: 0.0), value: model.showSidebar)
             .animation(.spring(duration: 0.22, bounce: 0.0), value: model.showProjectorInspector)
+            .animation(.spring(duration: 0.22, bounce: 0.0), value: model.showSplatEditor)
             StatusBar(model: model)
         }
         .background(Theme.background.swiftUI)
@@ -297,7 +305,8 @@ struct TopBar: View {
                 }
                 IconButton(
                     symbol: "folder",
-                    tooltip: L("Ouvrir un fichier SketchUp, AutoCAD, Collada, OBJ ou .sskp… (⌘O)", "Open a SketchUp, AutoCAD, Collada, OBJ or .sskp file… (⌘O)")
+                    tooltip: L("Ouvrir un fichier 3D (.skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf), 3DGS (.ply, .splat, .spz), Nuage de points ou projet .sskp… (⌘O)",
+                               "Open a 3D (.skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf), 3DGS (.ply, .splat, .spz), Point Cloud, or .sskp project… (⌘O)")
                 ) {
                     NSDocumentController.shared.openDocument(nil)
                 }
@@ -430,6 +439,28 @@ struct TopBar: View {
                         CameraPopover(model: model)
                     }
                 }
+
+                if model.spaceMouseConnected {
+                    let isOrbit = model.spaceMouseEffectiveMode == .orbit
+                    let deviceLabel = model.spaceMouseDeviceName ?? "SpaceMouse"
+                    ToolbarPillButton(
+                        title: isOrbit ? "ORB" : "6D",
+                        symbol: isOrbit ? "rotate.3d" : "move.3d",
+                        active: !isOrbit,
+                        disabled: !model.isReady,
+                        tooltip: isOrbit
+                            ? L("\(deviceLabel) : Orbite autour de la cible (ORB) — cliquer pour passer en Survol 6D · maintenir ⌥ pour survol momentané · ⇧ rapide · bouton gauche = Z · bouton droit = ⇧Z",
+                                "\(deviceLabel): Target Orbit (ORB) — click to switch to 6D Free Fly · hold ⌥ for momentary fly · ⇧ fast · left button = Z · right button = ⇧Z")
+                            : L("\(deviceLabel) : Survol libre 6 axes (6D) — cliquer pour revenir en Orbite (ORB) · maintenir ⌥ pour orbite momentanée · ⇧ rapide · bouton gauche = Z · bouton droit = ⇧Z",
+                                "\(deviceLabel): 6-DoF Free Fly (6D) — click to return to Orbit (ORB) · hold ⌥ for momentary orbit · ⇧ fast · left button = Z · right button = ⇧Z")
+                    ) {
+                        model.toggleSpaceMouseMode()
+                    }
+                }
+
+                if model.dualShockConnected {
+                    DualShockTopBarBadge(model: model)
+                }
             }
 
             barDivider
@@ -469,7 +500,7 @@ struct TopBar: View {
                         symbol: model.lightingMode == .sun ? (model.shadowsEnabled ? "sun.max.fill" : "sun.max") : "lightbulb.fill",
                         active: model.lightingMode == .point,
                         disabled: !model.isReady,
-                        tooltip: L("Basculer entre éclairage Soleil et éclairage Ponctuel", "Switch between Sun lighting and Point lighting")
+                        tooltip: L("Basculer entre éclairage Soleil et éclairage Ponctuel (⌥⌘L)", "Switch between Sun lighting and Point lighting (⌥⌘L)")
                     ) {
                         model.setLightingMode(model.lightingMode == .sun ? .point : .sun)
                     }
@@ -496,6 +527,19 @@ struct TopBar: View {
                         LightingPopover(model: model)
                     }
 
+                    if model.hasSplatCloud {
+                        ToolbarPillButton(
+                            title: L("Recadrer", "Crop"),
+                            symbol: "crop.rotate",
+                            active: model.showSplatEditor || model.splatEditState.hasAnyEdit,
+                            disabled: !model.isReady,
+                            tooltip: L("Recadrer (sphère / boîte), orienter et sauvegarder le Gaussian Splat",
+                                       "Crop (sphere / box), rotate and save the Gaussian Splat")
+                        ) {
+                            model.toggleSplatEditor()
+                        }
+                    }
+
                     if model.showsHiddenFeaturesUI {
                         ToolbarPillButton(
                             title: model.onlyVideoProjectorIndices.isEmpty ? "VP" : "VP (\(model.onlyVideoProjectorIndices.count))",
@@ -520,19 +564,7 @@ struct TopBar: View {
                         }
 
                         if model.artNetListening {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(model.isArtNetActive ? Theme.alive.swiftUI : Color.orange.opacity(0.85))
-                                    .frame(width: 5.5, height: 5.5)
-                                Text("Art-Net")
-                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(model.isArtNetActive ? Theme.alive.swiftUI : Theme.textDim.swiftUI)
-                            }
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 3)
-                            .background(RoundedRectangle(cornerRadius: 4.5).fill(Color.white.opacity(0.04)))
-                            .help(L("Art-Net UDP 6454 en écoute (\(model.artNetPacketCount) paquets reçus)",
-                                    "Art-Net UDP 6454 listening (\(model.artNetPacketCount) packets received)"))
+                            ArtNetTopBarBadge(model: model)
                         }
                     }
                 } else {
@@ -1926,12 +1958,12 @@ struct ProjectorInspectorView: View {
                     Text(L("Vidéoprojection Scénographique", "Scenographic Video Projection"))
                         .font(.system(size: 12.5, weight: .bold))
                         .foregroundStyle(Theme.text.swiftUI)
-                    Text("Optique · Lens Shift · Mires · Syphon / NDI · Lux")
+                    Text(L("Optique · Lens Shift · Mires · Syphon / NDI · Lux", "Optics · Lens Shift · Patterns · Syphon / NDI · Lux"))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(Theme.textDim.swiftUI)
                 }
             }
-            Text(L("Ajoutez un vidéoprojecteur pour simuler le rapport de projection, le décentrement optique (Lens Shift H/V), la photométrie ANSI et les flux Syphon/NDI.",
+            Text(L("Ajouter un vidéoprojecteur pour simuler le rapport de projection, le décentrement optique (Lens Shift H/V), la photométrie ANSI et les flux Syphon/NDI.",
                    "Add a video projector to simulate throw ratio, H/V lens shift, ANSI photometrics and live Syphon/NDI streams."))
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.textFaint.swiftUI)
@@ -1978,6 +2010,32 @@ struct ProjectorInspectorView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                HStack(spacing: 5) {
+                    Button {
+                        model.addVideoProjector(spec: .epsonEBL1755U_ELPLU03S)
+                    } label: {
+                        Text("EB-L1755U ELPLU03S (0.48–0.57:1)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.text.swiftUI)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        model.addVideoProjector(spec: .epsonEBL1755U_ELPLU03)
+                    } label: {
+                        Text("ELPLU03")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.text.swiftUI)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .padding(10)
@@ -1998,13 +2056,13 @@ struct ProjectorInspectorView: View {
                     Text(L("Éclairage Scénique & Conduite Millumin", "Stage Lighting & Millumin Cue Sheet"))
                         .font(.system(size: 12.5, weight: .bold))
                         .foregroundStyle(Theme.text.swiftUI)
-                    Text("Découpes · Lyres Wash · Panneaux LED · Art-Net · OFL")
+                    Text(L("Découpes · Lyres Wash · Panneaux LED · Art-Net · OFL", "Profiles · Wash Moving Heads · LED Panels · Art-Net · OFL"))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(Theme.textDim.swiftUI)
                 }
             }
-            Text(L("Ajoutez des projecteurs lumière (Découpes, Wash, PAR) ou importez directement le plan de feux, les fixtures OFL (/Library/Millumin/Light-fixtures) et la conduite depuis un fichier .millumin.",
-                   "Add stage lights (Profiles, Washes, PARs) or import the lighting rig, OFL fixtures (/Library/Millumin/Light-fixtures) and cue sheet directly from a .millumin project."))
+            Text(L("Ajouter des projecteurs lumière (Découpes, Wash, PAR) ou importer directement le plan de feux, les fixtures OFL (~/Library/Millumin/Light-fixtures) et la conduite depuis un fichier .millumin.",
+                   "Add stage lights (Profiles, Washes, PARs) or import the lighting rig, OFL fixtures (~/Library/Millumin/Light-fixtures) and cue sheet directly from a .millumin project."))
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.textFaint.swiftUI)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2997,7 +3055,9 @@ struct ProjectorInspectorView: View {
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(Theme.textDim.swiftUI)
                 Spacer()
-                Text(isSurfaceHit ? String(format: "à %.2f m (surface)", evalDistance) : String(format: "à %.2f m (cible)", evalDistance))
+                Text(isSurfaceHit
+                     ? L(String(format: "à %.2f m (surface)", evalDistance), String(format: "at %.2f m (surface)", evalDistance))
+                     : L(String(format: "à %.2f m (cible)", evalDistance), String(format: "at %.2f m (target)", evalDistance)))
                     .font(.system(size: 9.5))
                     .foregroundStyle(Theme.textFaint.swiftUI)
             }
@@ -3033,24 +3093,39 @@ struct ProjectorInspectorView: View {
         let h = proj.projectedHeight(atDistance: evalDistance)
         let diag = proj.projectedDiagonal(atDistance: evalDistance)
         let area = proj.projectedArea(atDistance: evalDistance)
+        let pitchMM = proj.pixelPitchMM(atDistance: evalDistance)
+        let pxPerM = proj.pixelsPerMeter(atDistance: evalDistance)
 
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(L("Taille image", "Image Size"))
-                    .font(.system(size: 9))
-                    .foregroundStyle(Theme.textFaint.swiftUI)
-                Text(String(format: "%.2f × %.2f m", w, h))
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Theme.text.swiftUI)
+        return VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L("Taille image", "Image Size"))
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.textFaint.swiftUI)
+                    Text(String(format: "%.2f × %.2f m", w, h))
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.text.swiftUI)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(L("Surface & Diagonale", "Area & Diagonal"))
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.textFaint.swiftUI)
+                    Text(String(format: "%.1f m² · %.1f m (%.0f\")", area, diag, diag * 39.3701))
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.text.swiftUI)
+                }
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(L("Surface & Diagonale", "Area & Diagonal"))
-                    .font(.system(size: 9))
-                    .foregroundStyle(Theme.textFaint.swiftUI)
-                Text(String(format: "%.1f m² · %.1f m (%.0f\")", area, diag, diag * 39.3701))
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Theme.text.swiftUI)
+            if !proj.isStageLight {
+                HStack(spacing: 8) {
+                    Text(L("Définition surface", "Surface Resolution"))
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.textFaint.swiftUI)
+                    Spacer()
+                    Text(String(format: "%.2f mm/px · %.0f px/m", pitchMM, pxPerM))
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.accent.swiftUI)
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -3106,6 +3181,20 @@ struct ProjectorInspectorView: View {
                         }
                     }
                 }
+            }
+
+            HStack(spacing: 4) {
+                Toggle(isOn: Binding(
+                    get: { model.projectorCoverageHeatmap },
+                    set: { val in model.setProjectorCoverageHeatmap(val) }
+                )) {
+                    Text(L("Carte de recouvrement multi-VP (0 / 1 / 2+)", "Multi-VP Coverage Heatmap (0 / 1 / 2+)"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(model.projectorCoverageHeatmap ? Theme.accent.swiftUI : Theme.textDim.swiftUI)
+                }
+                .toggleStyle(.checkbox)
+
+                Spacer()
             }
         }
         .padding(6)
@@ -4409,7 +4498,6 @@ private struct PopoverUndoRedoButtons: View {
             }
             .buttonStyle(.plain)
             .disabled(!model.canUndo)
-            .keyboardShortcut("z", modifiers: [.command])
             .help(model.undoMenuTitle + " (⌘Z)")
 
             Button {
@@ -4426,7 +4514,6 @@ private struct PopoverUndoRedoButtons: View {
             }
             .buttonStyle(.plain)
             .disabled(!model.canRedo)
-            .keyboardShortcut("z", modifiers: [.command, .shift])
             .help(model.redoMenuTitle + " (⇧⌘Z)")
         }
     }
@@ -4587,7 +4674,7 @@ private struct EditableStringField: View {
             }
             .buttonStyle(.plain)
             .onHover { isHovering = $0 }
-            .help(L("Cliquer pour renommer ce vidéoprojecteur", "Click to rename this projector"))
+            .help(L("Cliquer pour renommer", "Click to rename"))
         }
     }
 
@@ -4752,9 +4839,9 @@ private struct ViewportHUDOverlay: View {
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(Theme.alive.swiftUI)
                             Text(model.projectorPickMode == .position
-                                 ? L("Cliquez un point dans la vue 3D pour placer l’objectif du vidéoprojecteur (Échap pour annuler)",
+                                 ? L("Cliquer un point dans la vue 3D pour placer l’objectif du projecteur (Échap pour annuler)",
                                      "Click a point in the 3D view to place the projector lens (Esc to cancel)")
-                                 : L("Cliquez une paroi dans la vue 3D pour orienter la cible du vidéoprojecteur (Échap pour annuler)",
+                                 : L("Cliquer une paroi dans la vue 3D pour orienter la cible du projecteur (Échap pour annuler)",
                                      "Click a surface in the 3D view to aim the projector target (Esc to cancel)"))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(Theme.text.swiftUI)
@@ -4828,6 +4915,15 @@ private struct ViewportHUDOverlay: View {
                     Spacer()
                 }
                 .padding(.top, 10)
+
+            if model.showDualShockHUDHelp {
+                HStack {
+                    Spacer()
+                    DualShockHUDHelpCard(model: model)
+                        .padding(.trailing, 12)
+                        .padding(.top, 4)
+                }
+            }
 
             Spacer()
 
@@ -4971,7 +5067,7 @@ private struct MeasurementBannerView: View {
                     model.clearMeasurement()
                 }
             } else if model.measureStart != nil {
-                Text(L("Cliquez le 2e point (Points / Milieux / Arêtes · ⇧ : axe)",
+                Text(L("Cliquer le 2e point (Points / Milieux / Arêtes · ⇧ : axe)",
                        "Click 2nd point (Endpoints / Midpoints / Edges · ⇧: axis)"))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Theme.text.swiftUI)
@@ -4979,7 +5075,7 @@ private struct MeasurementBannerView: View {
                     model.clearMeasurement()
                 }
             } else {
-                Text(L("Mesurer (⌘D) — Cliquez un 1er point ou une arête (magnétisme actif · Échap : quitter)",
+                Text(L("Mesurer (⌘D) — Cliquer un 1er point ou une arête (magnétisme actif · Échap : quitter)",
                        "Measure (⌘D) — Click 1st point or edge (snapping active · Esc: exit)"))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Theme.text.swiftUI)
@@ -5872,6 +5968,9 @@ private struct ProjectorSidebarRow: View {
             if projector.specID.hasPrefix("panasonic-pt-rq32k") {
                 return projector.specID.contains("d3lew50") ? "RQ32K 0.7" : "RQ32K 2.4–4.7"
             }
+            if projector.specID.hasPrefix("epson-eb-l1755u") {
+                return projector.specID.contains("elplu03s") ? "L1755U U03S" : "L1755U U03"
+            }
             return projector.spec.model
         }
     }
@@ -6378,108 +6477,3 @@ private struct ModelInspectorSection: View {
     }
 }
 
-// MARK: - StatusBar
-
-struct StatusBar: View {
-    let model: DocumentModel
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if case .loading = model.state {
-                ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
-            }
-            Text(model.statusText)
-                .foregroundStyle(model.error != nil ? Theme.danger.swiftUI : Theme.textDim.swiftUI)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if let warning = model.skp?.loadWarning {
-                Chip(text: warning, tint: Theme.warning.swiftUI).help(warning)
-            }
-            Spacer(minLength: 8)
-            if model.syphonOutputEnabled {
-                Button {
-                    model.toggleSyphonOutput()
-                } label: {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(Theme.alive.swiftUI)
-                            .frame(width: 6, height: 6)
-                        Text("SYPHON \(model.syphonOutputResolution.shortLabel)")
-                            .foregroundStyle(Theme.alive.swiftUI)
-                    }
-                }
-                .buttonStyle(.plain)
-                .help(L("Sortie vidéo Syphon active (\(model.syphonOutputResolution.label)) — cliquer pour couper (⌥⌘Y)",
-                        "Syphon video output active (\(model.syphonOutputResolution.label)) — click to stop (⌥⌘Y)"))
-                Divider().frame(height: 12)
-            }
-            if RemoteControlServer.shared.isOSCListening {
-                Text("OSC :\(RemoteControlServer.shared.oscInPort)")
-                    .foregroundStyle(Theme.textDim.swiftUI)
-                    .help(L("Serveur OSC actif (UDP :\(RemoteControlServer.shared.oscInPort)) · OSCQuery & MCP (TCP :\(RemoteControlServer.shared.httpPort))",
-                            "OSC server active (UDP :\(RemoteControlServer.shared.oscInPort)) · OSCQuery & MCP (TCP :\(RemoteControlServer.shared.httpPort))"))
-                Divider().frame(height: 12)
-            }
-            if model.isReady {
-                StatusBarFPSBadge()
-                Divider().frame(height: 12)
-            }
-            if let seconds = model.loadSeconds {
-                Text(Format.seconds(seconds))
-                Divider().frame(height: 12)
-            }
-            Button { HelpWindowController.shared.show() } label: { Text(L("? aide", "? help")) }
-                .buttonStyle(.plain).help(L("Aide SimpleSKP (⌘?)", "SimpleSKP Help (⌘?)"))
-            Button { ShortcutsWindowController.shared.show() } label: { Text(L("⌘/ raccourcis", "⌘/ shortcuts")) }
-                .buttonStyle(.plain).help(L("Raccourcis clavier (⌘/)", "Keyboard Shortcuts (⌘/)"))
-            Button { AboutWindowController.shared.show() } label: {
-                Text(AppVersion.current.shortLabel).foregroundStyle(Theme.textDim.swiftUI)
-            }
-            .buttonStyle(.plain).help(L("À propos de SimpleSKP", "About SimpleSKP"))
-            if let release = AppDelegate.updater?.availableRelease {
-                Button { UpdateWindowController.shared.show() } label: {
-                    Text(L("↑ MAJ v\(release.version)", "↑ Update v\(release.version)"))
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Theme.background.swiftUI)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(Theme.accent.swiftUI))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .font(.system(size: 10.5, design: .monospaced))
-        .foregroundStyle(Theme.textFaint.swiftUI)
-        .padding(.horizontal, 12)
-        .frame(height: 26)
-        .background(Theme.panel.swiftUI)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.separator.swiftUI).frame(height: 1) }
-    }
-}
-
-/// Isolated leaf view displaying the rolling 1-second FPS count in the status bar; clicking opens the Frame Profiler (`⌥⌘M`).
-private struct StatusBarFPSBadge: View {
-    @State private var fps: Int = FrameProfiler.shared.framesInLastSecond()
-
-    var body: some View {
-        Button {
-            FrameProfilerWindowController.shared.toggle()
-        } label: {
-            Text("\(fps) fps")
-                .font(.system(size: 10.5, weight: fps > 0 ? .semibold : .regular, design: .monospaced))
-                .foregroundStyle(fps > 0 ? Theme.alive.swiftUI : Theme.textDim.swiftUI)
-        }
-        .buttonStyle(.plain)
-        .help(L("Images rendues sur la dernière seconde — cliquer pour ouvrir le Profileur de frame (⌥⌘M)",
-                "Frames rendered over the last second — click to open the Frame Profiler (⌥⌘M)"))
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                let current = FrameProfiler.shared.framesInLastSecond()
-                if current != fps {
-                    fps = current
-                }
-            }
-        }
-    }
-}

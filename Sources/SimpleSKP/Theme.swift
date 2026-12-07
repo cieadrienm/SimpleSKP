@@ -14,6 +14,9 @@ enum Theme {
     static let alive = NSColor(hex: 0x9ECE6A)
     static let warning = NSColor(hex: 0xF2D96B)
     static let danger = NSColor(hex: 0xFF5C57)
+    static let tcp = NSColor(hex: 0x5CE1E6)
+    static let osc = NSColor(hex: 0xC792EA)
+    static let blue = NSColor(hex: 0x7AA2F7)
 }
 
 extension NSColor {

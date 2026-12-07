@@ -777,11 +777,106 @@ final class SimpleSKPViewportTests: XCTestCase {
         scene.setLayer(0, visible: true)
         XCTAssertEqual(scene.splatNode?.isHidden, false)
 
-        // Render via ViewportView snapshot and verify non-blank output
+        // Render via ViewportView snapshot and verify non-blank output + MSAA disabled for pure splats
         let view = ViewportView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
         view.present(scene)
+        XCTAssertEqual(view.antialiasingMode, .none)
+
+        // Verify live GPU sphere & box crop + rotation + 3D wireframe gizmo under Metal API Validation
+        var edit = SplatEditState.defaultFor(boundsMin: model.boundsMin, boundsMax: model.boundsMax)
+        edit.cropShape = .sphere
+        edit.cropRadius = 1.0
+        edit.rotationDegrees = SIMD3<Float>(0, 0, 45)
+        scene.updateSplatEdit(edit)
+        XCTAssertNotNil(scene.modelRoot.childNode(withName: "splatCropGizmo", recursively: false))
+        _ = view.snapshot()
+
+        edit.cropShape = .box
+        edit.cropBoxSize = SIMD3<Float>(2, 2, 2)
+        scene.updateSplatEdit(edit)
+        XCTAssertNotNil(scene.modelRoot.childNode(withName: "splatCropGizmo", recursively: false))
         let image = view.snapshot()
         XCTAssertEqual(Int(image.size.width), 320)
         XCTAssertEqual(Int(image.size.height), 240)
+    }
+
+    @MainActor
+    func testGaussianSplatGPUFrameTimeBenchmark() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIMPLESKP_SPLAT_BENCH"], !path.isEmpty else {
+            return
+        }
+        let url = URL(fileURLWithPath: path)
+        let model = try SKPReader.load(url)
+        let scene = ViewportScene(model: model)
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue() else {
+            XCTFail("No Metal device")
+            return
+        }
+        let W = 2560, H = 1440
+        let cDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: W, height: H, mipmapped: false)
+        cDesc.usage = [.renderTarget, .shaderRead]
+        cDesc.storageMode = .private
+        let dDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: W, height: H, mipmapped: false)
+        dDesc.usage = .renderTarget
+        dDesc.storageMode = .private
+        guard let colorTex = device.makeTexture(descriptor: cDesc),
+              let depthTex = device.makeTexture(descriptor: dDesc) else {
+            XCTFail("Failed to create Metal render targets")
+            return
+        }
+
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = scene.scene
+        let camNode = SCNNode()
+        let cam = SCNCamera()
+        cam.fieldOfView = 35
+        cam.automaticallyAdjustsZRange = true
+        camNode.camera = cam
+        scene.modelRoot.addChildNode(camNode)
+        renderer.pointOfView = camNode
+
+        let center = (model.boundsMin + model.boundsMax) * 0.5
+        let radius = max(1.0, simd_length(model.boundsMax - model.boundsMin) * 0.9)
+
+        var gpuMs: [Double] = []
+        var cpuMs: [Double] = []
+        let totalFrames = 25
+        for f in 0..<totalFrames {
+            let angle = Float(f) * 0.15
+            let eye = center + SIMD3<Float>(cos(angle) * radius, sin(angle) * radius, radius * 0.55)
+            camNode.simdPosition = eye
+            camNode.simdLook(at: center, up: SIMD3<Float>(0, 0, 1), localFront: SIMD3<Float>(0, 0, -1))
+
+            let rpd = MTLRenderPassDescriptor()
+            rpd.colorAttachments[0].texture = colorTex
+            rpd.colorAttachments[0].loadAction = .clear
+            rpd.colorAttachments[0].storeAction = .store
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0.07, green: 0.08, blue: 0.09, alpha: 1)
+            rpd.depthAttachment.texture = depthTex
+            rpd.depthAttachment.loadAction = .clear
+            rpd.depthAttachment.storeAction = .dontCare
+            rpd.depthAttachment.clearDepth = 0.0
+
+            guard let cb = queue.makeCommandBuffer() else { continue }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            renderer.render(atTime: Double(f) / 60.0, viewport: CGRect(x: 0, y: 0, width: W, height: H), commandBuffer: cb, passDescriptor: rpd)
+            cb.commit()
+            let t1 = CFAbsoluteTimeGetCurrent()
+            cb.waitUntilCompleted()
+            if f >= 5 {
+                cpuMs.append((t1 - t0) * 1000.0)
+                if cb.gpuEndTime > cb.gpuStartTime && cb.gpuStartTime > 0 {
+                    gpuMs.append((cb.gpuEndTime - cb.gpuStartTime) * 1000.0)
+                }
+            }
+        }
+        gpuMs.sort()
+        cpuMs.sort()
+        let medGPU = gpuMs.isEmpty ? -1 : gpuMs[gpuMs.count / 2]
+        let p95GPU = gpuMs.isEmpty ? -1 : gpuMs[Int(Double(gpuMs.count - 1) * 0.95)]
+        let medCPU = cpuMs.isEmpty ? -1 : cpuMs[cpuMs.count / 2]
+        print(String(format: "BENCH_RESULT file=%@ splats=%d res=%dx%d | medGPU=%.2f ms (%.1f FPS) p95GPU=%.2f ms | medCPU=%.2f ms",
+                     url.lastPathComponent, model.stats.splats, W, H, medGPU, medGPU > 0 ? 1000.0 / medGPU : 0, p95GPU, medCPU))
     }
 }

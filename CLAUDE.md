@@ -47,15 +47,16 @@ swift Scripts/make-icon.swift                 # redessine Resources/AppIcon.icns
 - `timeout` n'existe pas sur macOS : surveiller un lancement avec une boucle `kill -0`.
 
 ## Architecture en une minute
-- `Sources/SimpleSKPCore/` — Foundation seulement : `SKPModel.swift` (le contrat figé), `SKPFileInfo` (version, vignette), `SketchUpAPI` (framework chargé par `dlopen`), `SKPReader` (fichier → `SKPModel` neutre, mètres, Z vertical), `OSCAndHTTP` (encodeur/décodeur OSC 1.0, serveur UDP, arbre OSCQuery), `Localization`, `SimpleUpdater`.
-- `Sources/SimpleSKPViewport/` — SceneKit : `ViewportScene` (modèle → `SCNScene`, Z→Y par la racine), `CameraRig` (la caméra unique de D6 : position, lacet, tangage, inertie, touches, 60 Hz seulement en mouvement), `ViewportView` (événements souris, clavier, trackpad, vol libre ; vues standard ; optique FOV / focale 24×36 / exposition HDR).
-- `Sources/SimpleSKP/` — AppKit + SwiftUI : `App` (entrée et options), `AppDelegate`, `MainMenu`, `DocumentController`, `SKPDocument`, `ModelWindowController`, `DocumentModel`, `RemoteControlServer` (OSC `:9150`, retour `:9151`, HTTP `/v1` + OSCQuery `:17950`, Bonjour `_oscjson._tcp.`), `ContentView`, feuilles, `Snapshot`, `SelfTest`.
-- `Sources/SimpleSKPMCPCore/` & `Sources/simpleskp-mcp/` — Serveur MCP stdio (`simpleskp-mcp`) relayant vers l'API HTTP `/v1`.
+- `Sources/SimpleSKPCore/` — Foundation + `simd` seulement (zéro AppKit) : `SKPModel.swift` (le contrat figé), `SKPFileInfo`, `SketchUpAPI` (`dlopen`), `SKPReader`, `CADReader` (`.dwg`/`.dxf`), `Mesh3DReader` (`.dae`/`.obj`), `FBXReader` (`.fbx` via `SimpleSKPFBX` / `ufbx`), `GLTFReader` (`.glb`/`.gltf`), `SplatAndPointCloudReader` (3DGS `.ply`/`.splat`/`.spz` & nuages `.xyz`/`.pts`/`.pcd`), `VideoProjector` (catalogue optique, photométrie, soft-edge, fiche technique, projets `.sskp`), `MilluminImporter` (`.millumin` + OFL), `ArtNetReceiver`, `CameraPhysics` & `DualShockState`, `OSCAndHTTP`, `Localization`, `SimpleUpdater`.
+- `Sources/SimpleSKPViewport/` — SceneKit + Metal : `ViewportScene` (modèle → `SCNScene`, Z→Y par la racine, plans de coupe), `VideoProjectorRenderer` (16 slots GPU, shadow-maps, soft-edge, heatmap, rebond GPU asynchrone), `MetalSplatRenderer` (3DGS Metal instancié avec coupes et éclairage projecteur), `VectorPDFExporter`, `CameraRig` (`CADisplayLink` ProMotion, $C^2$, `0 %` CPU au repos), `ViewportView`, `SpaceMouseController`, `DualShockController`, `FrameProfiler`.
+- `Sources/SimpleSKPVideoBridge/` — Pont Objective-C Syphon (entrée + sortie) & NDI (`libndi.dylib` dynamique).
+- `Sources/SimpleSKP/` — AppKit + SwiftUI : `App`, `AppDelegate`, `MainMenu`, `DocumentController`, `SKPDocument`, `ModelWindowController`, `DocumentModel`, `RemoteControlServer` (OSC `:9150`, retour `:9151`, HTTP `/v1` + OSCQuery `:17950`, Bonjour `_oscjson._tcp.`), `Views/` (`ContentView`, `StatusAndControllerViews`, `Sheets`, `Controls`, `FrameProfilerView`, `Windows`), `Snapshot`, `SelfTest`.
+- `Sources/SimpleSKPMCPCore/` & `Sources/simpleskp-mcp/` — Serveur MCP stdio (`simpleskp-mcp`, 12 outils) relayant vers l'API HTTP `/v1`.
 - `Resources/` — `Info.plist` (gabarit `@VERSION@`), `SimpleSKP.entitlements`, `AppIcon.icns`, `fr.lproj`, `en.lproj`.
 - `Scripts/` — `bundle.sh`, `package-release.sh`, `make-icon.swift`.
 
 ## Invariants
-- Un visualiseur : rien n'est modifié ni enregistré, ni dans le fichier ni ailleurs.
+- Visualiseur non destructif : les fichiers 3D/CAD source (`.skp`, `.dwg`, `.glb`…) ne sont jamais modifiés ; seuls les projets scénographiques `.sskp` sont enregistrés sur demande (`⌘S` / `⇧⌘S`).
 - Le modèle neutre est en mètres, Z vertical ; une seule rotation Z→Y, sur la racine de la scène.
 - Le Cœur omet les entités masquées ; la Vue n'a rien à cacher sauf les calques.
 - Aucun code ni en-tête de Trimble n'est copié dans les sources : les prototypes sont transcrits ; seul le framework binaire du SDK est livré dans l'app (sans en-têtes).

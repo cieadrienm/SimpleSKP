@@ -22,7 +22,7 @@ enum MainMenu {
         menu.addItem(applicationMenu(delegate))
         menu.addItem(fileMenu())
         menu.addItem(editMenu())
-        menu.addItem(viewMenu())
+        menu.addItem(viewMenu(delegate))
         menu.addItem(cameraMenu())
         menu.addItem(debugMenu(delegate))
         menu.addItem(windowMenu())
@@ -38,7 +38,7 @@ enum MainMenu {
         menu.add(L("Réglages…", "Settings…"), #selector(AppDelegate.showSettings(_:)), key: ",", target: delegate)
         menu.addItem(.separator())
         let services = NSMenu(title: "Services")
-        NSApp.servicesMenu = services
+        NSApp?.servicesMenu = services
         menu.add("Services", nil).submenu = services
         menu.addItem(.separator())
         menu.add(L("Masquer SimpleSKP", "Hide SimpleSKP"), #selector(NSApplication.hide(_:)), key: "h")
@@ -76,7 +76,7 @@ enum MainMenu {
         return menu.asItem()
     }
 
-    private static func viewMenu() -> NSMenuItem {
+    private static func viewMenu(_ delegate: AppDelegate) -> NSMenuItem {
         let menu = NSMenu(title: L("Présentation", "View"))
         menu.add(L("Barre latérale", "Sidebar"), #selector(SKPDocument.toggleSidebarPanel(_:)), key: "s", modifiers: [.command, .option])
         menu.add(L("Inspecteur vidéoprojecteur", "Projector Inspector"), #selector(SKPDocument.toggleProjectorInspectorPanel(_:)), key: "i", modifiers: [.command, .option])
@@ -102,6 +102,82 @@ enum MainMenu {
         menu.add(L("Masquer l’objet sélectionné (CAD)", "Hide Selected Object (CAD)"), #selector(SKPDocument.hideSelectedLayer(_:)), key: "h", modifiers: [])
         menu.add(L("Outil de mesure (Règle)", "Measure Tool (Ruler)"), #selector(SKPDocument.toggleMeasureTool(_:)), key: "d", modifiers: [.command])
         menu.add(L("Mode vol libre", "Free Fly Mode"), #selector(SKPDocument.toggleFreeFlight(_:)), key: "f", modifiers: [.command, .option])
+        let spaceMouseSubmenu = NSMenu(title: L("Mode SpaceMouse", "SpaceMouse Mode"))
+        spaceMouseSubmenu.add(
+            L("Orbite autour de la cible (ORB)", "Target Orbit (ORB)"),
+            #selector(AppDelegate.selectSpaceMouseMode(_:)),
+            tag: 0,
+            target: delegate
+        )
+        spaceMouseSubmenu.add(
+            L("Survol libre 6 axes (6D)", "6-DoF Free Fly (6D)"),
+            #selector(AppDelegate.selectSpaceMouseMode(_:)),
+            tag: 1,
+            target: delegate
+        )
+        spaceMouseSubmenu.addItem(.separator())
+        spaceMouseSubmenu.add(
+            L("Basculer Orbite / Survol 6D", "Toggle Orbit / 6D Fly"),
+            #selector(AppDelegate.toggleSpaceMouseMode(_:)),
+            target: delegate
+        )
+        menu.addItem(spaceMouseSubmenu.asItem())
+
+        let dualShockSubmenu = NSMenu(title: L("Manette PS4", "PS4 Controller"))
+        dualShockSubmenu.add(
+            L("Orbite Sujet Spotlight (ORB — LED Ambre)", "Spotlight Subject Orbit (ORB — Amber LED)"),
+            #selector(AppDelegate.selectDualShockLayer(_:)),
+            tag: 0,
+            target: delegate
+        )
+        dualShockSubmenu.add(
+            L("Vol Drone DJI Mode 2 (6D — LED Cyan)", "DJI Mode 2 Drone Fly (6D — Cyan LED)"),
+            #selector(AppDelegate.selectDualShockLayer(_:)),
+            tag: 1,
+            target: delegate
+        )
+        dualShockSubmenu.add(
+            L("Sculpture scénique VP / Lumière (SCÈNE — LED Violet)", "Stage Sculpting VP / Light (STAGE — Violet LED)"),
+            #selector(AppDelegate.selectDualShockLayer(_:)),
+            tag: 2,
+            target: delegate
+        )
+        dualShockSubmenu.add(
+            L("Faire défiler les couches (ORB → 6D → SCÈNE)", "Cycle Control Layers (ORB → 6D → STAGE)"),
+            #selector(AppDelegate.cycleDualShockLayer(_:)),
+            target: delegate
+        )
+        dualShockSubmenu.addItem(.separator())
+        for gear in DualShockSpeedGear.allCases {
+            dualShockSubmenu.add(
+                L("Allure : \(gear.displayName)", "Speed: \(gear.displayName)"),
+                #selector(AppDelegate.selectDualShockSpeedGear(_:)),
+                tag: gear.rawValue,
+                target: delegate
+            )
+        }
+        dualShockSubmenu.addItem(.separator())
+        dualShockSubmenu.add(
+            L("Aide manette à l'écran (Options)", "On-Screen Controller Help (Options)"),
+            #selector(AppDelegate.toggleDualShockHUDHelp(_:)),
+            target: delegate
+        )
+        dualShockSubmenu.add(
+            L("Piloter en arrière-plan (Millumin / OSCScore)", "Allow Background Control (Millumin / OSCScore)"),
+            #selector(AppDelegate.toggleDualShockBackground(_:)),
+            target: delegate
+        )
+        dualShockSubmenu.add(
+            L("Mode Régie Noire (barre LED éteinte)", "Dark Stage Mode (Lightbar Off)"),
+            #selector(AppDelegate.toggleDualShockDarkStageLED(_:)),
+            target: delegate
+        )
+        dualShockSubmenu.add(
+            L("Retours haptiques discrets", "Subtle Haptic Detents"),
+            #selector(AppDelegate.toggleDualShockHaptics(_:)),
+            target: delegate
+        )
+        menu.addItem(dualShockSubmenu.asItem())
         menu.add(L("Sortie vidéo Syphon", "Syphon Video Output"), #selector(SKPDocument.toggleSyphonOutput(_:)), key: "y", modifiers: [.command, .option])
         menu.addItem(.separator())
         menu.add(L("Scène précédente", "Previous Scene"), #selector(SKPDocument.previousScene(_:)), key: "[")
@@ -150,7 +226,7 @@ enum MainMenu {
         menu.add("Zoom", #selector(NSWindow.performZoom(_:)))
         menu.addItem(.separator())
         menu.add(L("Tout ramener au premier plan", "Bring All to Front"), #selector(NSApplication.arrangeInFront(_:)))
-        NSApp.windowsMenu = menu
+        NSApp?.windowsMenu = menu
         return menu.asItem()
     }
 
@@ -158,7 +234,7 @@ enum MainMenu {
         let menu = NSMenu(title: L("Aide", "Help"))
         menu.add(L("Aide SimpleSKP", "SimpleSKP Help"), #selector(AppDelegate.showHelp(_:)), key: "?", target: delegate)
         menu.add(L("Raccourcis clavier", "Keyboard Shortcuts"), #selector(AppDelegate.showShortcuts(_:)), key: "/", target: delegate)
-        NSApp.helpMenu = menu
+        NSApp?.helpMenu = menu
         return menu.asItem()
     }
 }

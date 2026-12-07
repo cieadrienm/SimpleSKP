@@ -17,12 +17,15 @@ public struct APIResponse: Sendable {
 public typealias Transport = (_ method: String, _ path: String, _ body: Data?) throws -> APIResponse
 
 public enum ProxyError: Error, CustomStringConvertible {
-    case unreachable(base: String)
+    case unreachable(base: String, detail: String? = nil)
     case badArguments(String)
 
     public var description: String {
         switch self {
-        case .unreachable(let base):
+        case .unreachable(let base, let detail):
+            if let detail, !detail.isEmpty {
+                return "SimpleSKP request to \(base) failed (\(detail)) — ensure /Applications/SimpleSKP.app is running and retry."
+            }
             return "SimpleSKP is not reachable at \(base) — launch /Applications/SimpleSKP.app and retry."
         case .badArguments(let why):
             return why
@@ -50,8 +53,8 @@ public func urlSessionTransport(base: String, timeout: TimeInterval = 30) -> Tra
             var result: Result<APIResponse, Error>
             init(_ r: Result<APIResponse, Error>) { result = r }
         }
-        let box = Box(.failure(ProxyError.unreachable(base: base)))
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        let box = Box(.failure(ProxyError.unreachable(base: base, detail: nil)))
+        URLSession.shared.dataTask(with: request) { data, response, error in
             if let http = response as? HTTPURLResponse, let data {
                 var headers: [String: String] = [:]
                 for (key, value) in http.allHeaderFields {
@@ -64,7 +67,7 @@ public func urlSessionTransport(base: String, timeout: TimeInterval = 30) -> Tra
                     headers: headers
                 ))
             } else {
-                box.result = .failure(ProxyError.unreachable(base: base))
+                box.result = .failure(ProxyError.unreachable(base: base, detail: error?.localizedDescription))
             }
             done.signal()
         }.resume()

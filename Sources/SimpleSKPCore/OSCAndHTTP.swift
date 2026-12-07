@@ -46,7 +46,10 @@ public enum OSCCodec {
         public var intValue: Int? {
             switch self {
             case .int(let i): return Int(i)
-            case .float(let f): return Int(f.rounded())
+            case .float(let f):
+                guard f.isFinite else { return nil }
+                let clamped = min(max(f.rounded(), Float(Int32.min)), Float(Int32.max))
+                return Int(clamped)
             case .bool(let b): return b ? 1 : 0
             case .impulse: return 1
             case .string(let s): return Int(s)
@@ -131,9 +134,14 @@ public enum OSCCodec {
     }
 
     public static func decode(_ data: Data) -> [Message] {
+        decode(data, depth: 0)
+    }
+
+    private static func decode(_ data: Data, depth: Int) -> [Message] {
+        guard depth < 8 else { return [] }
         let bytes = Array(data)
         guard !bytes.isEmpty else { return [] }
-        if bytes.count >= 16, String(decoding: bytes[0..<7], as: UTF8.self) == "#bundle" {
+        if bytes.count >= 16, bytes[7] == 0, String(decoding: bytes[0..<7], as: UTF8.self) == "#bundle" {
             var offset = 16
             var out: [Message] = []
             while offset + 4 <= bytes.count {
@@ -141,7 +149,7 @@ public enum OSCCodec {
                 offset += 4
                 guard size > 0, offset + size <= bytes.count else { break }
                 let slice = Data(bytes[offset..<(offset + size)])
-                out.append(contentsOf: decode(slice))
+                out.append(contentsOf: decode(slice, depth: depth + 1))
                 offset += size
             }
             return out
@@ -192,6 +200,20 @@ public enum OSCCodec {
                 args.append(.bool(false))
             case "I", "N":
                 args.append(.impulse)
+            case "t":
+                // 64-bit OSC timetag: skip 8 bytes cleanly so subsequent arguments stay aligned
+                idx = min(bytes.count, idx + 8)
+            case "r", "m", "c":
+                // 32-bit RGBA / MIDI / char: skip 4 bytes cleanly
+                idx = min(bytes.count, idx + 4)
+            case "b":
+                // OSC blob: 32-bit byte count + 4-byte padded payload
+                guard idx + 4 <= bytes.count else { break }
+                let blobLen = Int(readUInt32(bytes, at: idx))
+                idx += 4
+                let padded = (blobLen + 3) & ~3
+                guard blobLen >= 0, idx + padded <= bytes.count else { idx = bytes.count; break }
+                idx += padded
             default:
                 break
             }
@@ -388,7 +410,8 @@ public final class OSCUDPServer: @unchecked Sendable {
             addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             addr.sin_family = sa_family_t(AF_INET)
             addr.sin_port = port.bigEndian
-            guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else { return }
+            let resolvedHost = (host.lowercased() == "localhost") ? "127.0.0.1" : host
+            guard inet_pton(AF_INET, resolvedHost, &addr.sin_addr) == 1 else { return }
 
             sendSocketLock.lock()
             if sharedSendFD < 0 {
@@ -424,6 +447,7 @@ public struct OSCQueryParameterSpec: @unchecked Sendable {
     public var description: String
     public var min: Double?
     public var max: Double?
+    public var componentRanges: [(min: Double, max: Double)]?
     public var values: [Any]
     public var unit: [String]?
 
@@ -434,6 +458,7 @@ public struct OSCQueryParameterSpec: @unchecked Sendable {
         description: String,
         min: Double? = nil,
         max: Double? = nil,
+        componentRanges: [(min: Double, max: Double)]? = nil,
         values: [Any] = [],
         unit: [String]? = nil
     ) {
@@ -443,6 +468,7 @@ public struct OSCQueryParameterSpec: @unchecked Sendable {
         self.description = description
         self.min = min
         self.max = max
+        self.componentRanges = componentRanges
         self.values = values
         self.unit = unit
     }
@@ -486,7 +512,9 @@ public enum OSCQueryTree {
                     if !spec.values.isEmpty {
                         dict["VALUE"] = spec.values
                     }
-                    if let lo = spec.min, let hi = spec.max {
+                    if let compRanges = spec.componentRanges, !compRanges.isEmpty {
+                        dict["RANGE"] = compRanges.map { ["MIN": $0.min, "MAX": $0.max] }
+                    } else if let lo = spec.min, let hi = spec.max {
                         let count = max(1, spec.typeTag.count)
                         dict["RANGE"] = Array(repeating: ["MIN": lo, "MAX": hi], count: count)
                     }

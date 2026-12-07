@@ -219,6 +219,9 @@ enum SplatAndPointCloudReader {
             )
             var shData = [Float16](repeating: 0, count: numPoints * shFloatsPerPoint)
 
+            guard fractionalBits <= 30 else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
             let posScale = 1.0 / Float(1 << Int(fractionalBits))
             let colorScale: Float = 1.0 / 0.15
             let sqrt1_2: Float = 0.7071067811865475
@@ -278,7 +281,7 @@ enum SplatAndPointCloudReader {
                             if usesQuaternionSmallestThree {
                                 let rBase = rotOffset + i * 4
                                 var comp = SIMD4<Float>(0, 0, 0, 0)
-                                let iLargest = Int(ptr[rBase + 3] & 3)
+                                let iLargest = Int((ptr[rBase + 3] >> 6) & 3)
                                 var compMask: UInt32 = UInt32(ptr[rBase + 0])
                                     | (UInt32(ptr[rBase + 1]) << 8)
                                     | (UInt32(ptr[rBase + 2]) << 16)
@@ -772,12 +775,18 @@ enum SplatAndPointCloudReader {
                 ?? String(data: data[bodyStart...], encoding: .isoLatin1) else {
                 throw SKPError.unreadable(fileInfo.url)
             }
-            let propIndex = Dictionary(uniqueKeysWithValues: vertexElement.properties.enumerated().map { ($0.element.name, $0.offset) })
+            let propIndex = Dictionary(vertexElement.properties.enumerated().map { ($0.element.name, $0.offset) }, uniquingKeysWith: { first, _ in first })
             let ix = propIndex["x"] ?? 0, iy = propIndex["y"] ?? 1, iz = propIndex["z"] ?? 2
-            let idc0 = propIndex["f_dc_0"]!, idc1 = propIndex["f_dc_1"]!, idc2 = propIndex["f_dc_2"]!
-            let iop = propIndex["opacity"]!
-            let is0 = propIndex["scale_0"]!, is1 = propIndex["scale_1"]!, is2 = propIndex["scale_2"]!
-            let ir0 = propIndex["rot_0"]!, ir1 = propIndex["rot_1"]!, ir2 = propIndex["rot_2"]!, ir3 = propIndex["rot_3"]!
+            guard let idc0 = propIndex["f_dc_0"], let idc1 = propIndex["f_dc_1"], let idc2 = propIndex["f_dc_2"],
+                  let iop = propIndex["opacity"],
+                  let is0 = propIndex["scale_0"], let is1 = propIndex["scale_1"], let is2 = propIndex["scale_2"],
+                  let ir0 = propIndex["rot_0"], let ir1 = propIndex["rot_1"], let ir2 = propIndex["rot_2"], let ir3 = propIndex["rot_3"] else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+
+            let restPropIndices: [Int] = restProps.compactMap { propIndex[$0.name] }
+            let asciiCanDecodeSH = shBandsPerChannel > 0 && restPropIndices.count >= shBandsPerChannel * 3
+            let asciiFileBands = restPropIndices.count / 3
 
             var idx = 0
             bodyText.enumerateLines { line, stop in
@@ -803,17 +812,34 @@ enum SplatAndPointCloudReader {
                     covAx: covA.x, covAy: covA.y, covAz: covA.z,
                     covBx: covB.x, covBy: covB.y, covBz: covB.z
                 )
+                if asciiCanDecodeSH {
+                    let outBase = idx * shFloatsPerSplat
+                    for b in 0..<shBandsPerChannel {
+                        shData[outBase + b * 3 + 0] = Float16(vals[restPropIndices[b]])
+                        shData[outBase + b * 3 + 1] = Float16(vals[restPropIndices[asciiFileBands + b]])
+                        shData[outBase + b * 3 + 2] = Float16(vals[restPropIndices[asciiFileBands * 2 + b]])
+                    }
+                }
                 idx += 1
                 if idx >= count { stop = true }
             }
-            if idx < count { splats.removeSubrange(idx..<count) }
+            if idx < count {
+                splats.removeSubrange(idx..<count)
+                if asciiCanDecodeSH {
+                    shData.removeSubrange((idx * shFloatsPerSplat)..<shData.count)
+                }
+            }
+            if !asciiCanDecodeSH {
+                shData.removeAll()
+            }
         }
 
         if isCancelled() { throw SKPError.cancelled }
+        let effectiveSHDegree = shData.isEmpty ? 0 : shDegree
         return finalizeSplatModel(
             kind: .gaussianSplats,
             splats: &splats,
-            shDegree: shDegree,
+            shDegree: effectiveSHDegree,
             shCoefficients: shData,
             shDirCols: (SIMD3(1, 0, 0), SIMD3(0, 0, 1), SIMD3(0, -1, 0)),
             fileInfo: fileInfo,
@@ -927,7 +953,7 @@ enum SplatAndPointCloudReader {
                 ?? String(data: data[bodyStart...], encoding: .isoLatin1) else {
                 throw SKPError.unreadable(fileInfo.url)
             }
-            let propIndex = Dictionary(uniqueKeysWithValues: vertexElement.properties.enumerated().map { ($0.element.name, $0.offset) })
+            let propIndex = Dictionary(vertexElement.properties.enumerated().map { ($0.element.name, $0.offset) }, uniquingKeysWith: { first, _ in first })
             let ix = propIndex["x"] ?? 0, iy = propIndex["y"] ?? 1, iz = propIndex["z"] ?? 2
             let ir = pR.flatMap { propIndex[$0.name] }
             let ig = pG.flatMap { propIndex[$0.name] }
@@ -1108,7 +1134,7 @@ enum SplatAndPointCloudReader {
                 ?? String(data: data[bodyStart...], encoding: .isoLatin1) else {
                 throw SKPError.unreadable(fileInfo.url)
             }
-            let propIndex = Dictionary(uniqueKeysWithValues: vertexElement.properties.enumerated().map { ($0.element.name, $0.offset) })
+            let propIndex = Dictionary(vertexElement.properties.enumerated().map { ($0.element.name, $0.offset) }, uniquingKeysWith: { first, _ in first })
             let ix = propIndex["x"] ?? 0, iy = propIndex["y"] ?? 1, iz = propIndex["z"] ?? 2
             var lineIdx = 0
             bodyText.enumerateLines { line, stop in
@@ -1526,7 +1552,7 @@ enum SplatAndPointCloudReader {
     /// Computes 3D covariance `(covA, covB)` in `SimpleSKP` Z-up space from a scale and quaternion `(x, y, z, w)` in COLMAP `RDF` space.
     /// `M_RDF_to_ZUp` maps `(x, y, z)_RDF -> (x, z, -y)_ZUp`.
     @inline(__always)
-    static func covarianceZUpFromRDF(scale: SIMD3<Float>, quatXYZW: SIMD4<Float>) -> (SIMD3<Float16>, SIMD3<Float16>) {
+    static func covarianceZUpFromRDF(scale: SIMD3<Float>, quatXYZW: SIMD4<Float>) -> (SIMD3<Float>, SIMD3<Float>) {
         let len = simd_length(quatXYZW)
         let q = len > 1e-8 ? (quatXYZW / len) : SIMD4<Float>(0, 0, 0, 1)
         let x = q.x, y = q.y, z = q.z, w = q.w
@@ -1554,15 +1580,15 @@ enum SplatAndPointCloudReader {
         let c22 = simd_dot(z2s, z2)
 
         return (
-            SIMD3<Float16>(Float16(c00), Float16(c01), Float16(c02)),
-            SIMD3<Float16>(Float16(c11), Float16(c12), Float16(c22))
+            SIMD3<Float>(c00, c01, c02),
+            SIMD3<Float>(c11, c12, c22)
         )
     }
 
     /// Computes 3D covariance `(covA, covB)` in `SimpleSKP` Z-up space from a scale and quaternion `(x, y, z, w)` in OpenGL/SPZ `RUB` space.
     /// `M_RUB_to_ZUp` maps `(x, y, z)_RUB -> (x, -z, y)_ZUp`.
     @inline(__always)
-    static func covarianceZUpFromRUB(scale: SIMD3<Float>, quatXYZW: SIMD4<Float>) -> (SIMD3<Float16>, SIMD3<Float16>) {
+    static func covarianceZUpFromRUB(scale: SIMD3<Float>, quatXYZW: SIMD4<Float>) -> (SIMD3<Float>, SIMD3<Float>) {
         let len = simd_length(quatXYZW)
         let q = len > 1e-8 ? (quatXYZW / len) : SIMD4<Float>(0, 0, 0, 1)
         let x = q.x, y = q.y, z = q.z, w = q.w
@@ -1589,8 +1615,8 @@ enum SplatAndPointCloudReader {
         let c22 = simd_dot(z2s, z2)
 
         return (
-            SIMD3<Float16>(Float16(c00), Float16(c01), Float16(c02)),
-            SIMD3<Float16>(Float16(c11), Float16(c12), Float16(c22))
+            SIMD3<Float>(c00, c01, c02),
+            SIMD3<Float>(c11, c12, c22)
         )
     }
 
@@ -1613,19 +1639,74 @@ enum SplatAndPointCloudReader {
             fraction: 0.78
         ))
 
-        // Compute overall bounding box & robust 5%..95% quantile bounds for Morton code quantization
-        var boundsMin = SIMD3<Float>(repeating: .infinity)
-        var boundsMax = SIMD3<Float>(repeating: -.infinity)
+        // Compute raw finite min/max AND robust 1%..99% quantile bounds so distant sky/horizon
+        // background splats in outdoor 3DGS captures do not blow up camera framing, Morton sorting,
+        // or back-to-front depth sort bucket precision.
+        var rawMin = SIMD3<Float>(repeating: .infinity)
+        var rawMax = SIMD3<Float>(repeating: -.infinity)
         for i in 0..<count {
             let p = splats[i].position
             if p.x.isFinite && p.y.isFinite && p.z.isFinite {
-                boundsMin = simd_min(boundsMin, p)
-                boundsMax = simd_max(boundsMax, p)
+                rawMin = simd_min(rawMin, p)
+                rawMax = simd_max(rawMax, p)
             }
         }
-        if boundsMin.x > boundsMax.x {
-            boundsMin = SIMD3<Float>(-1, -1, -1)
-            boundsMax = SIMD3<Float>(1, 1, 1)
+        if rawMin.x > rawMax.x {
+            rawMin = SIMD3<Float>(-1, -1, -1)
+            rawMax = SIMD3<Float>(1, 1, 1)
+        }
+
+        var boundsMin = rawMin
+        var boundsMax = rawMax
+        if count >= 64 {
+            let maxSamples = 65_536
+            let stride = max(1, count / maxSamples)
+            var xs: [Float] = []
+            var ys: [Float] = []
+            var zs: [Float] = []
+            xs.reserveCapacity(min(count, maxSamples))
+            ys.reserveCapacity(min(count, maxSamples))
+            zs.reserveCapacity(min(count, maxSamples))
+
+            let filterAlpha = (kind == .gaussianSplats)
+            var i = 0
+            while i < count {
+                let s = splats[i]
+                let p = s.position
+                if p.x.isFinite && p.y.isFinite && p.z.isFinite && (!filterAlpha || s.colorA >= 0.05) {
+                    xs.append(p.x)
+                    ys.append(p.y)
+                    zs.append(p.z)
+                }
+                i += stride
+            }
+            if xs.count < 64 && filterAlpha {
+                xs.removeAll(keepingCapacity: true)
+                ys.removeAll(keepingCapacity: true)
+                zs.removeAll(keepingCapacity: true)
+                var j = 0
+                while j < count {
+                    let p = splats[j].position
+                    if p.x.isFinite && p.y.isFinite && p.z.isFinite {
+                        xs.append(p.x)
+                        ys.append(p.y)
+                        zs.append(p.z)
+                    }
+                    j += stride
+                }
+            }
+            if xs.count >= 64 {
+                xs.sort()
+                ys.sort()
+                zs.sort()
+                let lo = max(0, Int(Float(xs.count - 1) * 0.01))
+                let hi = min(xs.count - 1, Int(Float(xs.count - 1) * 0.99))
+                let qMin = SIMD3<Float>(xs[lo], ys[lo], zs[lo])
+                let qMax = SIMD3<Float>(xs[hi], ys[hi], zs[hi])
+                let pad = simd_max(qMax - qMin, SIMD3<Float>(repeating: 1e-4)) * 0.05
+                boundsMin = simd_max(rawMin, qMin - pad)
+                boundsMax = simd_min(rawMax, qMax + pad)
+            }
         }
 
         // Sort splats (and SH coefficients) by 30-bit 3D Morton code for cache locality and sub-block AABBs
@@ -1654,8 +1735,19 @@ enum SplatAndPointCloudReader {
         }
         mortonKeys.sort()
 
+        guard count > 0, let firstSplat = splats.first else {
+            return SKPModel(
+                root: SKPModel.Definition(name: "", meshes: [], edges: []),
+                layers: [SKPModel.Layer(name: L("Nuage", "Cloud"), isVisible: true)],
+                boundsMin: .zero,
+                boundsMax: .zero,
+                stats: SKPModel.Stats(faces: 0, triangles: 0, edges: 0, instances: 0, definitions: 0, loadSeconds: Date().timeIntervalSince(start)),
+                fileInfo: fileInfo
+            )
+        }
+
         var sortedSplats = [SKPModel.PackedSplat](
-            repeating: splats[0],
+            repeating: firstSplat,
             count: count
         )
         let shFloatsPerSplat = count > 0 ? (shCoefficients.count / count) : 0
@@ -1684,7 +1776,7 @@ enum SplatAndPointCloudReader {
 
         // For pure point clouds, populate isotropic covariance so they can also be rendered smoothly in 3DGS mode if desired
         if kind == .pointCloud {
-            let sigma2 = Float16(defaultPointRadius * defaultPointRadius)
+            let sigma2 = defaultPointRadius * defaultPointRadius
             for i in 0..<sortedSplats.count {
                 sortedSplats[i].covAx = sigma2
                 sortedSplats[i].covBx = sigma2

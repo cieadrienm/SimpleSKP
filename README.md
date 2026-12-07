@@ -1,29 +1,26 @@
 # SimpleSKP
 
-Visualiseur **SketchUp** natif, léger (13 Mo dont 11 pour le SDK SketchUp, zéro dépendance) : double-cliquer un `.skp` pour le visualiser en 3D en moins d'une seconde, dans la lignée de **SimpleAudio**, **SimplePJ**, **SimpleVectorizer** et **SimpleText** (**cie Adrien M** — [adrien-m.net/software](https://adrien-m.net/software)). Le fichier est lu par le framework du SDK SketchUp (`SketchUpAPI.framework`, livré dans l'app et chargé à la demande) et affiché avec SceneKit / Metal : **SketchUp n'a pas besoin d'être installé**. Un visualiseur strict, pas un éditeur : aucun fichier `.skp` n'est jamais modifié ni enregistré.
+Visualiseur **3D, CAD & Scénographie** natif et léger pour macOS (zéro dépendance, Metal / SceneKit), dans la lignée de **SimpleAudio**, **SimplePJ**, **SimpleVectorizer** et **SimpleText** (**cie Adrien M** — [adrien-m.net/software](https://adrien-m.net/software)). Ouvre directement **SketchUp (`.skp`)**, **AutoCAD (`.dwg`, `.dxf`)**, **Khronos glTF/GLB (`.glb`, `.gltf`)**, **Autodesk FBX (`.fbx`)**, **Collada (`.dae`)**, **Wavefront OBJ (`.obj`)**, **3D Gaussian Splats (`.ply`, `.splat`, `.spz`)**, **nuages de points (`.xyz`, `.pts`, `.pcd`)** et **projets scénographiques `.sskp`**. Le SDK C SketchUp (`SketchUpAPI.framework`) est livré dans l'app : **SketchUp n'a pas besoin d'être installé**. Les maquettes source ne sont jamais modifiées.
 
 ## Fonctionnalités
 
-- **Barre d'outils complète (`TopBar`)** : toutes les actions, vues standard, projections, styles de rendu, réglages d'éclairage, scènes et captures sont directement accessibles à la souris avec infobulles détaillées.
-- **3D instantanée après la vignette** : la vignette du fichier s'affiche tout de suite, le modèle se charge en arrière-plan et apparaît en fondu.
-- **Rendu architectural doux** :
+- **Barre d'outils complète (`TopBar`)** : vues standard, projections, styles de rendu, éclairage, scènes, mesures, captures, sortie Syphon, SpaceNavigator et manette PS4/PS5 accessibles à la souris avec infobulles détaillées.
+- **3D instantanée & fluidité ProMotion 120 Hz (`0 %` CPU au repos)** : vignette immédiate pour les `.skp`, chargement asynchrone en arrière-plan, animation `CADisplayLink` synchrone à l'écran uniquement pendant le mouvement et badge FPS piloté par événements.
+- **Rendu architectural & scénographique Metal** :
   - **4 styles de rendu en direct** : **PBR** (texturé réaliste doux), **Blanc** (maquette architecturale en plâtre mat), **Rayons X** (faces semi-transparentes) et **Filaire**.
-  - **Éclairage Soleil ou Ponctuel (`⌥⌘L`)** : bascule entre soleil directionnel orientable (azimut `-180°…180°`, hauteur `8°…85°`, ombres douces `⌥⌘O`) et éclairage ponctuel omnidirectionnel basé sur les lumières détectées dans la scène `.skp` ou sur une lumière créée par défaut au milieu de la géométrie (coordonnées X, Y, Z et intensité réglables).
-  - **Importance de l'occlusion ambiante SSAO** réglable de `0 %` à `200 %` (`⌥⌘A`).
-  - **Fond de scène personnalisable** : Ciel architectural, Studio sombre, Papier chaud ou **Couleur personnalisée** (`ColorPicker` + pastilles rapides).
-  - **Grille au sol et axes XYZ** (`⌥⌘G`) + repère d'orientation 3D interactif en bas à droite de la vue.
-- **Scènes** : la caméra glisse vers la scène choisie (`⌘[` et `⌘]` ou sélecteur de la barre d'outils), ses calques masqués s'appliquent.
-- **Calques & Inspecteur** : recherche/filtrage instantané des calques par nom, boutons **Tout / Aucun**, bouton **Solo** au survol d'un calque, et résumé **Modèle & Matériaux** (dimensions, statistiques, nuancier des matériaux).
-- **Dimensions en mètres** dans la barre d'état, avec version SketchUp du fichier, faces, arêtes et composants.
-- **Vues standard** : Iso, Dessus, Face, Droite, Arrière, Gauche, Dessous (`⌘1…⌘7`), **Réinitialiser la vue** (`Z`) et **Zoom étendu** (`⇧Z`).
-- **Caméra & Optique (popover `camera.aperture`)** : réglage fin de l'**angle d'ouverture vertical (FOV)** (`10°…120°`), **focale équivalente 24×36 (`mm`)** avec objectifs rapides (`14`, `24`, `35`, `50`, `85 mm`), coordonnées **X, Y, Z** (`m`), raccourcis **`Œil 1,70 m`**, **`Au centre`** et **`Horizon 0°`**, **Azimut / Inclinaison** en degrés et **exposition HDR** (`-3…+3 EV`).
-- **Pilotage OSC, OSCScore (OSCQuery Bonjour `_oscjson._tcp.`), API HTTP `/v1` & MCP (`simpleskp-mcp`)** :
+  - **Éclairage Soleil ou Ponctuel (`⌥⌘L`)** : soleil directionnel orientable (azimut `-180°…180°`, hauteur `8°…85°`, ombres douces `⌥⌘O`) ou éclairage ponctuel omnidirectionnel avec ombres portées.
+  - **16 slots GPU simultanés (Vidéoprojecteurs & Lumières de scène)** : simulation optique exacte (Optoma, Panasonic, Epson EB-L1755U, *Throw Ratio*, *Lens Shift*, définition `mm/px` & `px/m`, *Soft-Edge Blending*, carte de recouvrement multi-VP `0 / 1 / 2+`, réverbération indirecte GPU, calculateur d'objectifs compatibles, fiche technique Markdown/CSV), éclairage scénique RGB/RGBW analytique (Varytec, Showtec, Eurolite, librairie **OFL**), réception **Art-Net 4 (`UDP 6454`)** et import de conduite **Millumin (`.millumin`)**.
+  - **Plans de coupe / sections interactives** (`X`, `Y`, `Z` + inversion) sur maillages et **3D Gaussian Splats** (qui reçoivent également la projection des VP et lumières).
+  - **Importance de l'occlusion ambiante SSAO** (`0 %…200 %`, `⌥⌘A`), **fond de scène personnalisable** (Ciel architectural, Studio sombre, Papier chaud, couleur libre) et **grille/axes XYZ** (`⌥⌘G`).
+- **Scènes, Calques, Signets & Mesures (`⌘D`)** : scènes SketchUp (`⌘[` / `⌘]`, `⇧` = 10× plus lent), signets caméra sauvegardés dans `.sskp`, filtrage/groupes/Solo des calques, outil de mesure magnétique (`⌘D`, sommets/milieux/arêtes) et export **PDF vectoriel (`⌥⌘E`)** incluant frustums VP et cote active.
+- **Vues standard & Optique** : Iso, Dessus, Face, Droite, Arrière, Gauche, Dessous (`⌘1…⌘7`), **Réinitialiser la vue (`Z`)**, **Zoom étendu (`⇧Z`)**, **Hauteur d'œil 1,70 m (`H`)**, FOV `10°…120°`, focale 24×36 (`14–85 mm`) et exposition HDR (`-3…+3 EV`).
+- **Périphériques 3D natifs sans pilote** : **3Dconnexion SpaceNavigator / SpaceMouse** (`ORB` / `6D` $C^2$ avec neutralisation PowerMate) et **manettes PS4 DualShock 4 / PS5 DualSense** (mode drone **DJI Mode 2**, allures *Cine / Normal / Sport*, couche *Sculpture Scène* VP/Lumières, pavé tactile, gyroscope et haptique).
+- **Sortie vidéo Syphon (`⌥⌘Y`) & Profileur de frame (`⌥⌘M`)** : diffusion temps réel de la vue 3D vers Millumin / eMotion et profileur CPU/GPU/VRAM intégré.
+- **Pilotage OSC, OSCScore (`_oscjson._tcp.`), API HTTP `/v1` & MCP (`simpleskp-mcp`)** :
   - **OSC UDP entrée** sur `0.0.0.0:9150` (`SIMPLESKP_OSC_IN_PORT`) et **retour OSC UDP** sur `127.0.0.1:9151` (`SIMPLESKP_OSC_OUT_PORT`).
-  - **OSCQuery & API HTTP `/v1`** sur `:17950` (`SIMPLESKP_API_PORT`), annoncés automatiquement en Bonjour (`_oscjson._tcp.`) pour l'exploration et l'enregistrement de pistes dans **OSCScore** (`/simpleskp/camera/position`, `/simpleskp/camera/target`, `/simpleskp/camera/orientation`, `/simpleskp/camera/fov`, `/simpleskp/camera/focal`, `/simpleskp/camera/exposure`, scènes, calques, styles, soleil, lumière ponctuelle).
-  - **Serveur MCP** `SimpleSKP.app/Contents/MacOS/simpleskp-mcp` (`simpleskp_state`, `simpleskp_help`, `simpleskp_open`, `simpleskp_camera`, `simpleskp_scene`, `simpleskp_layers`, `simpleskp_rendering`, `simpleskp_snapshot`).
-- **Perspective / parallèle** (`⌥⌘P`) et **arêtes** affichables ou masquées (`⌘E`).
-- **Copie d'image** (`⌘C`), **export PNG** (`⇧⌘E`) et **ouverture dans SketchUp** (`⇧⌘O`).
-- Glisser-déposer d'un `.skp` sur la fenêtre ou l'icône, plusieurs fichiers ouverts, Ouvrir récent, restauration des fenêtres.
+  - **OSCQuery & API HTTP `/v1`** sur `:17950` (`SIMPLESKP_API_PORT`), annoncés en Bonjour pour **OSCScore** (caméra, scènes, calques, rendu, 16 projecteurs/lumières, conduite Millumin, plan de coupe, carte de recouvrement, Syphon).
+  - **Serveur MCP** `SimpleSKP.app/Contents/MacOS/simpleskp-mcp` exposant **12 outils** (`simpleskp_state`, `simpleskp_help`, `simpleskp_open`, `simpleskp_camera`, `simpleskp_scene`, `simpleskp_layers`, `simpleskp_rendering`, `simpleskp_snapshot`, `simpleskp_projector`, `simpleskp_millumin`, `simpleskp_section`, `simpleskp_techsheet`).
+- **Annuler / Rétablir (`⌘Z` / `⇧⌘Z`)**, **enregistrement `.sskp` (`⌘S` / `⇧⌘S`)**, **copie d'image (`⌘C`)**, **export PNG (`⇧⌘E`)**, **export PDF vectoriel (`⌥⌘E`)** et **ouverture dans SketchUp (`⇧⌘O`)**.
 
 ## Manipulation
 
@@ -52,26 +49,31 @@ Quatre façons coexistent ; un clic ou une touche arrête tout mouvement en cour
 
 | Raccourci | Action |
 |---|---|
-| ⌘O | Ouvrir… |
+| ⌘O | Ouvrir… (`.skp`, `.dwg`, `.dxf`, `.glb`, `.gltf`, `.fbx`, `.dae`, `.obj`, `.ply`, `.splat`, `.spz`, `.sskp`) |
+| ⌘S / ⇧⌘S | Enregistrer / Enregistrer sous le projet scénographique (`.sskp`) |
+| ⌘Z / ⇧⌘Z | Annuler / Rétablir |
 | ⌘W | Fermer |
 | ⇧⌘O | Ouvrir dans SketchUp |
 | ⌘C | Copier l'image dans le presse-papiers |
 | ⇧⌘E | Exporter l'image en PNG… |
+| ⌥⌘E | Exporter la vue en PDF vectoriel… |
 | ⌥⌘S | Afficher / masquer la barre latérale |
+| ⌥⌘I | Inspecteur Vidéoprojecteurs / Lumières |
+| ⌥⌘Y | Diffuser / couper la sortie vidéo Syphon |
+| ⌥⌘M | Profileur de frame (FPS / CPU / GPU) |
 | ⌘E | Arêtes |
 | ⌥⌘G | Grille au sol et axes XYZ |
 | ⌥⌘P | Perspective / parallèle |
 | ⌥⌘O | Ombres portées |
 | ⌥⌘L | Éclairage Soleil / Ponctuel |
 | ⌥⌘A | Occlusion ambiante SSAO |
-| Z | Réinitialiser la vue initiale |
-| ⇧Z | Zoom étendu |
+| ⌘D | Outil de mesure avec magnétisme (Points / Milieux / Arêtes) |
+| Z / ⇧Z | Réinitialiser la vue initiale / Zoom étendu |
+| H | Vue humaine (hauteur d'œil 1,70 m) |
 | ⌥⌘F | Mode vol libre (Échap pour sortir) |
-| ⌘[ / ⌘] | Scène précédente / suivante |
+| ⌘[ / ⌘] | Scène précédente / suivante (`⇧` : 10× plus lent) |
 | ⌘1 … ⌘7 | Iso, dessus, face, droite, arrière, gauche, dessous |
-| ⌘, | Réglages |
-| ⌘? | Guide d'utilisation |
-| ⌘/ | Raccourcis clavier |
+| ⌘, · ⌘? · ⌘/ | Réglages · Guide d'utilisation · Raccourcis clavier |
 
 ## Prérequis
 

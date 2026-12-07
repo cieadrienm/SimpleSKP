@@ -27,6 +27,8 @@ public enum VectorPDFExporter {
         public var pointLights: [ViewportPointLight]
         public var ambientIntensity: Float
         public var visibleLayers: [Bool]
+        public var videoProjectors: [VideoProjector]
+        public var measurementSegment: (start: SIMD3<Float>, end: SIMD3<Float>, label: String)?
 
         public init(
             pageSize: CGSize = CGSize(width: 1440, height: 900),
@@ -46,7 +48,9 @@ public enum VectorPDFExporter {
             sunIntensity: Float = 1.0,
             pointLights: [ViewportPointLight] = [],
             ambientIntensity: Float = 1.0,
-            visibleLayers: [Bool] = []
+            visibleLayers: [Bool] = [],
+            videoProjectors: [VideoProjector] = [],
+            measurementSegment: (start: SIMD3<Float>, end: SIMD3<Float>, label: String)? = nil
         ) {
             self.pageSize = pageSize
             self.pose = pose
@@ -66,18 +70,25 @@ public enum VectorPDFExporter {
             self.pointLights = pointLights
             self.ambientIntensity = ambientIntensity
             self.visibleLayers = visibleLayers
+            self.videoProjectors = videoProjectors
+            self.measurementSegment = measurementSegment
         }
     }
 
     /// Convenience entry point on the main actor reading all current parameters from a `ViewportView` and its `ViewportScene`.
     @MainActor
-    public static func renderPDF(from viewport: ViewportView, visibleLayers: [Bool]? = nil, pageSize: CGSize? = nil) -> Data? {
+    public static func renderPDF(
+        from viewport: ViewportView,
+        visibleLayers: [Bool]? = nil,
+        pageSize: CGSize? = nil,
+        measurementSegment: (start: SIMD3<Float>, end: SIMD3<Float>, label: String)? = nil
+    ) -> Data? {
         guard let vpScene = viewport.viewportScene else { return nil }
         let model = vpScene.model
         let rawSize = pageSize ?? viewport.bounds.size
         let width = max(320, rawSize.width > 10 ? rawSize.width : 1440)
         let height = max(240, rawSize.height > 10 ? rawSize.height : 900)
-        let layers = visibleLayers ?? model.layers.map(\.isVisible)
+        let layers = visibleLayers ?? vpScene.currentLayerVisibility
 
         let options = Options(
             pageSize: CGSize(width: width, height: height),
@@ -97,7 +108,9 @@ public enum VectorPDFExporter {
             sunIntensity: vpScene.sunIntensity,
             pointLights: vpScene.pointLights,
             ambientIntensity: vpScene.ambientIntensity,
-            visibleLayers: layers
+            visibleLayers: layers,
+            videoProjectors: vpScene.videoProjectors,
+            measurementSegment: measurementSegment
         )
         return renderPDF(model: model, options: options)
     }
@@ -193,8 +206,9 @@ public enum VectorPDFExporter {
                     SIMD3(transform.columns.1.x, transform.columns.1.y, transform.columns.1.z),
                     SIMD3(transform.columns.2.x, transform.columns.2.y, transform.columns.2.z)
                 )
-                let normalMatrix = linear.inverse.transpose
-                let flipped = simd_determinant(linear) < 0
+                let det = simd_determinant(linear)
+                let normalMatrix = abs(det) > 1e-12 ? linear.inverse.transpose : matrix_identity_float3x3
+                let flipped = det < 0
 
                 for mesh in def.meshes where isLayerVisible(mesh.layer) {
                     let matIdx = mesh.material ?? inheritedMaterial
@@ -294,9 +308,77 @@ public enum VectorPDFExporter {
             drawShadedScene(triangles: triangles, edges: edges, edgeColor: edgeRGB, shadingStyle: options.shadingStyle, in: ctx)
         }
 
+        // 6. Optional Video Projectors / Stage Lights frustum overlay & active measurement annotation
+        if !options.videoProjectors.isEmpty {
+            drawProjectorOverlays(options.videoProjectors, projector: projector, in: ctx)
+        }
+        if let m = options.measurementSegment {
+            drawMeasurementOverlay(start: m.start, end: m.end, label: m.label, projector: projector, in: ctx)
+        }
+
         ctx.endPDFPage()
         ctx.closePDF()
         return pdfData as Data
+    }
+
+    private static func drawProjectorOverlays(_ projectors: [VideoProjector], projector: Projector, in ctx: CGContext) {
+        ctx.saveGState()
+        for vp in projectors where vp.showsFrustum {
+            let strokeColor: CGColor = vp.isStageLight
+                ? CGColor(srgbRed: 0.78, green: 0.57, blue: 0.92, alpha: vp.isEnabled ? 0.85 : 0.35)
+                : CGColor(srgbRed: 1.0, green: 0.71, blue: 0.33, alpha: vp.isEnabled ? 0.85 : 0.35)
+            ctx.setStrokeColor(strokeColor)
+            ctx.setLineWidth(1.1)
+            let fc = vp.frustumCorners(atDistance: vp.throwDistance)
+            let corners = [fc.bottomLeft, fc.bottomRight, fc.topRight, fc.topLeft]
+            for corner in corners {
+                if let seg = projector.projectSegment(vp.position, corner, depthBias: 0) {
+                    ctx.beginPath()
+                    ctx.move(to: seg.p0)
+                    ctx.addLine(to: seg.p1)
+                    ctx.strokePath()
+                }
+            }
+            for i in 0..<4 {
+                if let seg = projector.projectSegment(corners[i], corners[(i + 1) % 4], depthBias: 0) {
+                    ctx.beginPath()
+                    ctx.move(to: seg.p0)
+                    ctx.addLine(to: seg.p1)
+                    ctx.strokePath()
+                }
+            }
+            // Marker dot at optical lens center
+            if let seg = projector.projectSegment(vp.position, vp.position + SIMD3<Float>(0, 0, 0.01), depthBias: 0) {
+                ctx.setFillColor(strokeColor)
+                let r: CGFloat = 3.5
+                ctx.fillEllipse(in: CGRect(x: seg.p0.x - r, y: seg.p0.y - r, width: r * 2, height: r * 2))
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private static func drawMeasurementOverlay(
+        start: SIMD3<Float>,
+        end: SIMD3<Float>,
+        label: String,
+        projector: Projector,
+        in ctx: CGContext
+    ) {
+        guard let seg = projector.projectSegment(start, end, depthBias: 0) else { return }
+        ctx.saveGState()
+        let cyan = CGColor(srgbRed: 0.36, green: 0.88, blue: 0.90, alpha: 0.95)
+        ctx.setStrokeColor(cyan)
+        ctx.setFillColor(cyan)
+        ctx.setLineWidth(1.5)
+        ctx.beginPath()
+        ctx.move(to: seg.p0)
+        ctx.addLine(to: seg.p1)
+        ctx.strokePath()
+        for pt in [seg.p0, seg.p1] {
+            ctx.fillEllipse(in: CGRect(x: pt.x - 3, y: pt.y - 3, width: 6, height: 6))
+        }
+        ctx.restoreGState()
+        _ = label
     }
 
     // MARK: - Vector Drawing Helpers

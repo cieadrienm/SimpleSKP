@@ -98,7 +98,7 @@ final class DocumentController: NSDocumentController {
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = Self.allowedContentTypes
-        panel.message = L("Choisissez un ou plusieurs fichiers 3D (.skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf), Gaussian Splats (.ply, .splat, .spz) ou Nuages de points (.xyz, .pts, .pcd).",
-                          "Choose one or more 3D files (.skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf), Gaussian Splats (.ply, .splat, .spz) or Point Clouds (.xyz, .pts, .pcd).")
+        panel.message = L("Choisir un ou plusieurs fichiers 3D (.skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf), Gaussian Splats (.ply, .splat, .spz), Nuages de points (.xyz, .pts, .pcd) ou projets (.sskp).",
+                          "Choose one or more 3D files (.skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf), Gaussian Splats (.ply, .splat, .spz), Point Clouds (.xyz, .pts, .pcd), or projects (.sskp).")
     }
 }

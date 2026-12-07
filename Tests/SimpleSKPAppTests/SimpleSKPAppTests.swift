@@ -998,4 +998,75 @@ final class OSCAndCameraRemoteTests: XCTestCase {
         wc.toggle()
         XCTAssertFalse(wc.isVisible)
     }
+
+    func testRemoteControlStateJSONSafetySectionBookmarksTechSheetAnd12MCPTools() throws {
+        let model = DocumentModel()
+        model.present(ViewportScene(model: SyntheticModel.cube()), seconds: 0.1)
+
+        // Add a projector aiming into empty sky so surfaceDistance is nil -> must serialize as NSNull, never crash JSONSerialization
+        model.addVideoProjector(spec: .optomaZU920ST)
+        model.updateSelectedVideoProjector { vp in
+            vp.position = SIMD3<Float>(0, 0, 10)
+            vp.target = SIMD3<Float>(0, 0, 20)
+        }
+        let state = RemoteControlServer.shared.buildStateDictionary(for: model)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(state))
+        let stateData = try JSONSerialization.data(withJSONObject: state)
+        XCTAssertGreaterThan(stateData.count, 100)
+
+        // Section plane, bookmarks, heatmap, and tech sheet via DocumentModel & OSC
+        let server = RemoteControlServer.shared
+        server.overrideModel = model
+        defer { server.overrideModel = nil }
+
+        server.handleOSCMessage(OSCCodec.Message(address: "/simpleskp/section/enable", arguments: [.int(1)]))
+        server.handleOSCMessage(OSCCodec.Message(address: "/simpleskp/section/axis", arguments: [.string("x")]))
+        server.handleOSCMessage(OSCCodec.Message(address: "/simpleskp/section/position", arguments: [.float(0.4)]))
+        XCTAssertTrue(model.sectionPlaneEnabled)
+        XCTAssertEqual(model.sectionPlaneAxis, 0)
+        XCTAssertEqual(model.sectionPlanePosition, 0.4, accuracy: 1e-4)
+
+        server.handleOSCMessage(OSCCodec.Message(address: "/simpleskp/projectors/heatmap", arguments: [.int(1)]))
+        XCTAssertTrue(model.projectorCoverageHeatmap)
+
+        model.addCameraBookmark(name: "Salle Face")
+        XCTAssertEqual(model.cameraBookmarks.count, 1)
+        XCTAssertTrue(model.exportTechnicalSheetMarkdown().contains("Optoma"))
+        XCTAssertTrue(model.exportTechnicalSheetCSV().contains("Optoma"))
+
+        // Verify all 12 MCP tools are exposed and snapshot PDF writes raw binary without UTF-8 corruption
+        var lastMethod = ""
+        var lastPath = ""
+        let fakePDF = Data("%PDF-1.4\n\u{00FF}\u{00FE}binary".utf8)
+        let mcp = SimpleSKPMCPServer(transport: { method, path, _ in
+            lastMethod = method
+            lastPath = path
+            if path == "/v1/pdf" {
+                return APIResponse(status: 200, data: fakePDF, contentType: "application/pdf")
+            }
+            return APIResponse(status: 200, data: Data(#"{"ok":true}"#.utf8), contentType: "application/json")
+        })
+        let listResp = try XCTUnwrap(mcp.handle(line: #"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#))
+        for tool in [
+            "simpleskp_state", "simpleskp_help", "simpleskp_open", "simpleskp_camera",
+            "simpleskp_scene", "simpleskp_layers", "simpleskp_rendering", "simpleskp_snapshot",
+            "simpleskp_projector", "simpleskp_millumin", "simpleskp_section", "simpleskp_techsheet"
+        ] {
+            XCTAssertTrue(listResp.contains(tool), "missing MCP tool \(tool)")
+        }
+
+        _ = mcp.handle(line: #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"simpleskp_projector","arguments":{"action":"add","spec":"optoma-zu920st"}}}"#)
+        XCTAssertEqual(lastMethod, "POST")
+        XCTAssertEqual(lastPath, "/v1/projector")
+
+        _ = mcp.handle(line: #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"simpleskp_section","arguments":{"enabled":true,"axis":"z","position":1.2}}}"#)
+        XCTAssertEqual(lastPath, "/v1/section")
+
+        let pdfOut = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-test-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: pdfOut) }
+        let snapResp = try XCTUnwrap(mcp.handle(line: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"simpleskp_snapshot\",\"arguments\":{\"format\":\"pdf\",\"outputPath\":\"\(pdfOut.path)\"}}}"))
+        XCTAssertEqual(lastPath, "/v1/pdf")
+        XCTAssertTrue(snapResp.contains(pdfOut.path), snapResp)
+        XCTAssertEqual(try Data(contentsOf: pdfOut), fakePDF)
+    }
 }

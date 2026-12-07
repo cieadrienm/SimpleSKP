@@ -25,9 +25,9 @@ struct AboutView: View {
     private static var features: [(icon: String, title: String, subtitle: String)] {
         [
             ("cube.transparent",
-             L("Lecture directe 3D, CAD, Splats & Nuages de points", "Direct 3D, CAD, Splats & Point Clouds reading"),
-             L("Ouverture asynchrone SketchUp (.skp), AutoCAD (.dwg/.dxf), Collada (.dae), OBJ, FBX, Gaussian Splats (.ply/.splat/.spz) et nuages de points (.xyz/.pts/.pcd) accélérés par Metal.",
-               "Asynchronous SketchUp (.skp), AutoCAD (.dwg/.dxf), Collada (.dae), OBJ, FBX, Gaussian Splats (.ply/.splat/.spz), and point clouds (.xyz/.pts/.pcd) loading with Metal GPU acceleration.")),
+             L("Lecture directe 3D, CAD, Splats & Projets .sskp", "Direct 3D, CAD, Splats & .sskp Projects"),
+             L("Ouverture asynchrone SketchUp (.skp), AutoCAD (.dwg/.dxf), Collada (.dae), OBJ, FBX, glTF/GLB (.glb/.gltf), Gaussian Splats (.ply/.splat/.spz), nuages de points et projets scénographiques (.sskp) accélérés par Metal.",
+               "Asynchronous SketchUp (.skp), AutoCAD (.dwg/.dxf), Collada (.dae), OBJ, FBX, glTF/GLB (.glb/.gltf), Gaussian Splats (.ply/.splat/.spz), point clouds, and scenography projects (.sskp) with Metal GPU acceleration.")),
             ("sun.max.trianglebadge.exclamationmark",
              L("Rendu architectural doux", "Soft architectural rendering"),
              L("Matériaux PBR, soleil orientable à cascades d'ombres, contre-jour céleste et styles Maquette / Rayons X.",
@@ -85,10 +85,17 @@ struct AboutView: View {
                         }
                         .buttonStyle(.plain)
                         .help(L("Cliquer pour copier le numéro de version", "Click to copy version number"))
+
+                        if !AppVersion.current.buildDateLabel.isEmpty {
+                            Text(AppVersion.current.buildDateLabel)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textFaint.swiftUI)
+                        }
                     }
 
-                    Text(L("Visualiseur 3D natif et léger de fichiers SketchUp (.skp), AutoCAD (.dwg, .dxf), Collada (.dae), OBJ, FBX, Gaussian Splats (.ply, .splat, .spz) et nuages de points (.xyz, .pts, .pcd) pour macOS.",
-                           "Lightweight native 3D viewer for SketchUp (.skp), AutoCAD (.dwg, .dxf), Collada (.dae), OBJ, FBX, Gaussian Splats (.ply, .splat, .spz), and point clouds (.xyz, .pts, .pcd) on macOS."))
+                    Text(L("Visualiseur 3D natif et léger de fichiers SketchUp (.skp), AutoCAD (.dwg, .dxf), Collada (.dae), OBJ, FBX, glTF/GLB (.glb, .gltf), Gaussian Splats (.ply, .splat, .spz), nuages de points et projets .sskp pour macOS.",
+                           "Lightweight native 3D viewer for SketchUp (.skp), AutoCAD (.dwg, .dxf), Collada (.dae), OBJ, FBX, glTF/GLB (.glb, .gltf), Gaussian Splats (.ply, .splat, .spz), point clouds, and .sskp projects on macOS."))
                         .font(.system(size: 12.5))
                         .foregroundStyle(Theme.textDim.swiftUI)
                         .fixedSize(horizontal: false, vertical: true)
@@ -96,8 +103,8 @@ struct AboutView: View {
                     HStack(spacing: 6) {
                         statusPill("SDK SketchUp C", color: location != nil ? Theme.alive.swiftUI : Theme.danger.swiftUI)
                         statusPill("Metal 3D PBR", color: Theme.accent.swiftUI)
-                        statusPill("OSC :\(RemoteControlServer.shared.oscInPort)", color: Color(red: 0.78, green: 0.57, blue: 0.92))
-                        statusPill("OSCQuery / MCP :\(RemoteControlServer.shared.httpPort)", color: Color(red: 0.36, green: 0.88, blue: 0.90))
+                        statusPill("OSC :\(RemoteControlServer.shared.oscInPort)", color: Theme.osc.swiftUI)
+                        statusPill("OSCQuery / MCP :\(RemoteControlServer.shared.httpPort)", color: Theme.tcp.swiftUI)
                         if hiddenFeatures {
                             statusPill("hiddenFeatures", color: Theme.alive.swiftUI)
                         }
@@ -202,10 +209,22 @@ struct AboutView: View {
 
                 Spacer()
 
-                TextButton(title: L("Mises à jour…", "Updates…"), symbol: "arrow.triangle.2.circlepath", compact: true) {
-                    close()
-                    AppDelegate.updater?.checkForUpdates(silent: false)
-                    UpdateWindowController.shared.show()
+                if let release = AppDelegate.updater?.availableRelease {
+                    TextButton(
+                        title: L("↑ MAJ v\(release.version)", "↑ Update v\(release.version)"),
+                        symbol: "arrow.down.circle.fill",
+                        prominent: true,
+                        compact: true
+                    ) {
+                        close()
+                        UpdateWindowController.shared.show()
+                    }
+                } else {
+                    TextButton(title: L("Mises à jour…", "Updates…"), symbol: "arrow.triangle.2.circlepath", compact: true) {
+                        close()
+                        AppDelegate.updater?.checkForUpdates(silent: false)
+                        UpdateWindowController.shared.show()
+                    }
                 }
                 TextButton(title: L("Guide (⌘?)", "Guide (⌘?)"), symbol: "book.closed", compact: true) {
                     close()
@@ -273,31 +292,33 @@ struct ShortcutsView: View {
     static var groups: [(String, [(String, String)])] {
         [
             (L("Fichier & Présentation", "File & View"), [
-                ("⌘O", L("Ouvrir un fichier .skp", "Open a .skp file")),
+                ("⌘O", L("Ouvrir un modèle 3D, CAD, Splat ou .sskp", "Open a 3D, CAD, Splat, or .sskp file")),
+                ("⌘S / ⇧⌘S", L("Enregistrer le projet scénographique (.sskp)", "Save scenography project (.sskp)")),
+                ("⌘Z / ⇧⌘Z", L("Annuler / Rétablir", "Undo / Redo")),
                 ("⌘W", L("Fermer la fenêtre", "Close the window")),
                 ("⇧⌘O", L("Ouvrir dans SketchUp", "Open in SketchUp")),
                 ("⌘C", L("Copier l'image de la vue", "Copy the view as an image")),
                 ("⇧⌘E", L("Exporter l'image en PNG…", "Export PNG image…")),
                 ("⌥⌘E", L("Exporter la vue en PDF vectoriel…", "Export vector PDF…")),
                 ("⌥⌘S", L("Barre latérale (animée)", "Sidebar (animated)")),
+                ("⌥⌘I", L("Inspecteur Projecteurs / Lumières", "Projectors / Lights Inspector")),
+                ("⌥⌘Y", L("Diffuser la sortie Syphon", "Toggle Syphon output")),
+                ("⌥⌘M", L("Profileur de frame (FPS / GPU)", "Frame Profiler (FPS / GPU)")),
                 ("⌘E", L("Arêtes", "Edges")),
                 ("⌥⌘G", L("Grille au sol et axes XYZ", "Ground grid and XYZ axes")),
                 ("⌥⌘P", L("Perspective / Parallèle", "Perspective / Parallel")),
                 ("⌥⌘O", L("Ombres portées", "Cast shadows")),
                 ("⌥⌘L", L("Éclairage Soleil / Ponctuel", "Sun / Point lighting")),
                 ("⌥⌘A", L("Occlusion ambiante SSAO", "Ambient occlusion SSAO")),
-                ("Z", L("Réinitialiser la vue initiale", "Reset to initial view")),
-                ("⇧Z", L("Zoom étendu sur le modèle", "Zoom extents to fit model")),
+                ("Z / ⇧Z", L("Vue initiale / Zoom étendu sur le modèle", "Initial view / Zoom extents to fit model")),
+                ("H", L("Vue humaine (hauteur d'œil 1,70 m)", "Eye-height view (1.70 m)")),
                 ("⌘D", L("Outil de mesure avec magnétisme (Points / Milieux / Arêtes)", "Measure tool with snapping (Points / Midpoints / Edges)")),
                 ("⌥⌘F", L("Mode vol libre (Échap pour sortir)", "Free fly mode (Esc to exit)")),
-                ("⌘[ / ⌘]", L("Scène précédente / suivante", "Previous / next scene")),
-                ("⇧⌘[ / ⇧⌘]", L("Scène précédente / suivante (10× plus lent)", "Previous / next scene (10× slower)")),
-                ("⌘,", L("Réglages", "Settings")),
-                ("⌘?", L("Guide d'utilisation", "User guide")),
-                ("⌘/", L("Raccourcis clavier", "Keyboard shortcuts")),
+                ("⌘[ / ⌘]", L("Scène précédente / suivante (⇧ : 10× plus lent)", "Previous / next scene (⇧: 10× slower)")),
+                ("⌘, · ⌘? · ⌘/", L("Réglages · Guide d'utilisation · Raccourcis", "Settings · User guide · Shortcuts")),
             ]),
             (L("Caméra", "Camera"), MainMenu.cameraViews.enumerated().map { ("⌘\($0.offset + 1)", $0.element.title) }),
-            (L("Souris & trackpad", "Mouse & trackpad"), [
+            (L("Souris, trackpad & SpaceMouse", "Mouse, trackpad & SpaceMouse"), [
                 (L("glisser", "drag"), L("Orbite autour du point visé, avec inertie", "Orbit around the point under the cursor, with inertia")),
                 (L("⇧-glisser, bouton du milieu", "⇧-drag, middle drag"), L("Panoramique dans le plan écran", "Pan in the screen plane")),
                 (L("molette, pincement", "wheel, pinch"), L("Zoom vers le point sous le curseur", "Zoom towards the cursor")),
@@ -305,6 +326,9 @@ struct ShortcutsView: View {
                 (L("deux doigts", "two fingers"), L("Orbite (ou zoom, voir Réglages)", "Orbit (or zoom, see Settings)")),
                 (L("⌥ + deux doigts", "⌥ + two fingers"), L("Panoramique", "Pan")),
                 (L("rotation à deux doigts", "two-finger rotate"), L("Tourner autour de la verticale", "Turn around the vertical")),
+                ("SpaceMouse (ORB)", L("Orbite cible (droite/haut) et zoom radial (avant / rotation)", "Target orbit (right/up) and radial zoom (push / twist)")),
+                ("⌥ + SpaceMouse", L("Basculer momentanément Orbite (ORB) ↔ Survol libre (6D)", "Momentarily toggle Orbit (ORB) ↔ 6-DoF Free Fly (6D)")),
+                (L("boutons G / D (3D)", "L / R buttons (3D)"), L("Réinitialiser la vue (Z) / Zoom étendu (⇧Z)", "Reset view (Z) / Zoom extents (⇧Z)")),
             ]),
             (L("Déplacement (touches physiques)", "Moving (physical keys)"), [
                 (L("clic droit tenu", "hold right button"), L("Regarder autour (mode éditeur de jeu)", "Look around (game editor mode)")),
@@ -314,10 +338,22 @@ struct ShortcutsView: View {
                 ("⇧", L("Aller quatre fois plus vite", "Move four times faster")),
                 (L("molette + clic droit", "wheel + right button"), L("Ajuster la vitesse de déplacement", "Adjust movement speed")),
             ]),
+            (L("Manette PS4 / DualSense", "PS4 / DualSense Controller"), [
+                ("R3 / Share", L("Basculer ORB ↔ 6D · Caméra ↔ Sculpture Scène (tap ou maintien)", "Toggle ORB ↔ 6D · Camera ↔ Stage Sculpt (tap or hold)")),
+                ("L3", L("Changer d'allure : Cine ×0,32 · Normal ×1 · Sport ×3,2", "Cycle speed gear: Cine ×0.32 · Normal ×1 · Sport ×3.2")),
+                (L("sticks + L2/R2", "sticks + L2/R2"), L("DJI Mode 2 / Spotlight (caméra) ou X/Y/Z + Lens Shift (mode Scène)", "DJI Mode 2 / Spotlight (camera) or X/Y/Z + Lens Shift (Stage mode)")),
+                (L("pavé 1 / 2 doigts", "1 / 2-finger pad"), L("Visée fine Pan/Tilt · Intensité Master (clic : couper mires)", "Fine Pan/Tilt aim · Master intensity (click: mute active VPs)")),
+                ("PS + Gyro", L("Embrayage gyroscope de visée fine tant que PS est maintenu", "Handheld gyro aim clutch while PS is held")),
+                ("L1 / R1 · ← / →", L("Scène ou cue précédent/suivant · Sélectionner projecteur", "Previous/next scene or cue · Select projector")),
+                (L("croix ↑ / ↓", "D-Pad ↑ / ↓"), L("Focale optique caméra continue en mm (C²)", "Continuous optical focal length in mm (C²)")),
+                ("✕ ○ □ △", L("Caméra : Z, ⇧Z, Style, Frustums · Scène : 90°, Vue VP, On/Off, Symétrie", "Camera: Z, ⇧Z, Style, Frustums · Stage: 90°, Look VP, On/Off, Mirror")),
+                ("Options", L("Afficher ou masquer la fiche mémo manette à l'écran", "Show or hide on-screen controller HUD card")),
+            ]),
         ]
     }
 
     var body: some View {
+        let allGroups = Self.groups
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Image(systemName: "command")
@@ -331,31 +367,46 @@ struct ShortcutsView: View {
                     .keyboardShortcut(.defaultAction)
             }
             Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)
-            HStack(alignment: .top, spacing: 18) {
-                ForEach(Self.groups, id: \.0) { title, items in
-                    VStack(alignment: .leading, spacing: 7) {
-                        SectionHeader(title)
-                        ForEach(items, id: \.0) { key, label in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(key)
-                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(Theme.accent.swiftUI)
-                                    .frame(width: 128, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text(label)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Theme.textDim.swiftUI)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+            ScrollView {
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        groupColumn(allGroups[0])
+                        groupColumn(allGroups[1])
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 16) {
+                        groupColumn(allGroups[2])
+                        groupColumn(allGroups[3])
+                        groupColumn(allGroups[4])
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .frame(maxHeight: 620)
         }
         .padding(20)
-        .frame(width: 1120)
+        .frame(width: 840)
         .background(Theme.panel.swiftUI)
+    }
+
+    private func groupColumn(_ group: (String, [(String, String)])) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionHeader(group.0)
+            ForEach(group.1, id: \.0) { key, label in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(key)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.accent.swiftUI)
+                        .frame(width: 126, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(label)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textDim.swiftUI)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
     }
 }
 
@@ -474,8 +525,8 @@ struct HelpView: View {
 
             // Footer
             HStack {
-                Text(L("Visualiseur pur : aucun fichier .skp n'est jamais modifié ni enregistré.",
-                       "Pure viewer: no .skp file is ever modified or saved."))
+                Text(L("Visualiseur non destructif : les maquettes source (.skp, .dwg, .glb…) ne sont jamais modifiées ; seuls les projets .sskp enregistrent les réglages scénographiques.",
+                       "Non-destructive viewer: source models (.skp, .dwg, .glb…) are never modified; only .sskp projects save scenography setups."))
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.textFaint.swiftUI)
                 Spacer()
@@ -495,11 +546,11 @@ struct HelpView: View {
         switch section {
         case .overview:
             heading(L("Ouvrir et inspecter un modèle 3D, un plan CAD ou un Gaussian Splat", "Opening and inspecting a 3D model, CAD plan, or Gaussian Splat"))
-            paragraph(L("SimpleSKP ouvre directement les fichiers SketchUp (.skp), AutoCAD (.dwg, .dxf), Collada (.dae), Wavefront (.obj), Autodesk FBX (.fbx), 3D Gaussian Splats (.ply, .splat, .spz) et nuages de points (.xyz, .pts, .pcd) en lecture seule. Les plans et modèles bénéficient d'une calibration métrique automatique, d'un recentrage des coordonnées géodésiques et d'un cadrage automatique en vue de dessus pour les plans 2D.",
-                        "SimpleSKP opens SketchUp (.skp), AutoCAD (.dwg, .dxf), Collada (.dae), Wavefront (.obj), Autodesk FBX (.fbx), 3D Gaussian Splats (.ply, .splat, .spz), and point clouds (.xyz, .pts, .pcd) directly in read-only mode. Plans and models feature automatic metric unit calibration, geodetic origin recentering, and automatic top-view framing for 2D plans."))
+            paragraph(L("SimpleSKP ouvre directement les fichiers SketchUp (.skp), AutoCAD (.dwg, .dxf), Collada (.dae), Wavefront (.obj), Autodesk FBX (.fbx), Khronos glTF/GLB (.glb, .gltf), 3D Gaussian Splats (.ply, .splat, .spz), nuages de points (.xyz, .pts, .pcd) et projets scénographiques (.sskp) en lecture non destructive. Les plans et modèles bénéficient d'une calibration métrique automatique, d'un recentrage des coordonnées géodésiques et d'un cadrage automatique en vue de dessus pour les plans 2D.",
+                        "SimpleSKP opens SketchUp (.skp), AutoCAD (.dwg, .dxf), Collada (.dae), Wavefront (.obj), Autodesk FBX (.fbx), Khronos glTF/GLB (.glb, .gltf), 3D Gaussian Splats (.ply, .splat, .spz), point clouds (.xyz, .pts, .pcd), and scenography projects (.sskp) non-destructively. Plans and models feature automatic metric unit calibration, geodetic origin recentering, and automatic top-view framing for 2D plans."))
             step(1, L("Ouvrir un fichier", "Open a file"),
-                 L("Double-cliquer un fichier .skp, .dwg, .dxf, .dae, .obj, .fbx, .ply, .splat, .spz, .xyz, .pts ou .pcd dans le Finder, le glisser dans la fenêtre ou utiliser ⌘O.",
-                   "Double-click a .skp, .dwg, .dxf, .dae, .obj, .fbx, .ply, .splat, .spz, .xyz, .pts, or .pcd file in Finder, drag it into the window, or press ⌘O."))
+                 L("Double-cliquer un fichier .skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf, .ply, .splat, .spz, .xyz, .pts, .pcd ou .sskp dans le Finder, le glisser dans la fenêtre ou utiliser ⌘O.",
+                   "Double-click a .skp, .dwg, .dxf, .dae, .obj, .fbx, .glb, .gltf, .ply, .splat, .spz, .xyz, .pts, .pcd, or .sskp file in Finder, drag it into the window, or press ⌘O."))
             step(2, L("Choisir l'angle et le style", "Choose angle and style"),
                  L("Utiliser la barre d'outils supérieure pour basculer entre les vues standard (Iso, Dessus, Face, Droite…), la projection (Perspective / Parallèle) et les styles de rendu (PBR, Blanc, Rayons X, Filaire).",
                    "Use the top toolbar to switch between standard views (Iso, Top, Front, Right…), projection (Perspective / Parallel), and shading styles (PBR, Clay, X-Ray, Wireframe)."))
@@ -511,7 +562,7 @@ struct HelpView: View {
                       "Integrity guarantee: SimpleSKP is a strict viewer. Opened .skp files are never rewritten or locked."))
 
         case .navigation:
-            heading(L("Quatre modes de navigation complémentaires", "Four complementary navigation modes"))
+            heading(L("Six modes de navigation complémentaires", "Six complementary navigation modes"))
             paragraph(L("Tous les modes sont actifs simultanément sans changer d'outil :",
                         "All modes are active simultaneously without switching tools:"))
             bullet(L("Orbite & Panoramique (souris)", "Orbit & Pan (mouse)"),
@@ -526,6 +577,12 @@ struct HelpView: View {
             bullet(L("Trackpad & Mode vol libre (⌥⌘F)", "Trackpad & Free fly mode (⌥⌘F)"),
                    L("Deux doigts pour l'orbite (ou le zoom selon Réglages), ⌥ + deux doigts pour le panoramique, pincer pour zoomer. Le mode Vol libre (⌥⌘F) permet d'orienter le regard sans maintenir de bouton (Échap pour quitter).",
                      "Two fingers to orbit (or zoom per Settings), ⌥ + two fingers to pan, pinch to zoom. Free fly mode (⌥⌘F) looks around without holding a mouse button (Esc to exit)."))
+            bullet(L("Souris 3D 3Dconnexion SpaceNavigator / SpaceMouse (sans pilote)", "3Dconnexion SpaceNavigator / SpaceMouse (driverless)"),
+                   L("Prise en charge native immédiate sans pilote tiers. Par défaut en mode Orbite (ORB) autour de la cible : gauche/droite tourne en azimut, tirer/appuyer ajuste la hauteur, pousser/tirer ou tourner la molette zoome avec continuité C². Maintenir ⌥ (ou cliquer le badge ORB/6D de la barre supérieure) bascule en Survol libre 6 axes (6D) ; ⇧ accélère, bouton gauche réinitialise la vue (Z) et bouton droit cadre le modèle (⇧Z).",
+                     "Immediate native support without third-party drivers. Defaults to Target Orbit (ORB): left/right orbits in azimuth, pull/push adjusts elevation, push/pull or wheel twist zooms radially with C² continuity. Holding ⌥ (or clicking the ORB/6D top-bar badge) switches to 6-DoF Free Fly (6D); ⇧ accelerates, left button resets the view (Z), and right button frames extents (⇧Z)."))
+            bullet(L("Manette PS4 DualShock 4 / PS5 DualSense (Bluetooth & USB, sans pilote)", "PS4 DualShock 4 / PS5 DualSense controller (Bluetooth & USB, driverless)"),
+                   L("Trois couches repérées par la barre LED RGB : Orbite autour de la cible (ORB, Ambre), Survol libre 6D (6D, Cyan, clic R3) et Sculpture scénique VP / Lumière (SCÈNE, Violet, tap ou maintien Share). En mode Scène, le stick gauche et L2/R2 déplacent le projecteur en X/Y/Z, le stick droit ajuste le Lens Shift (ou Pan/Tilt lumière), le pavé tactile règle la visée Pan/Tilt à 1 doigt et l'intensité Master à 2 doigts, PS maintenu active le gyroscope, et Options ouvre le mémo HUD.",
+                     "Three layers indicated by the RGB lightbar: Target Orbit (ORB, Amber), 6-DoF Free Fly (6D, Cyan, R3 click), and Stage Sculpting VP / Light (STAGE, Violet, Share tap or hold). In Stage mode, the left stick and L2/R2 move the projector in X/Y/Z, the right stick adjusts Lens Shift (or light Pan/Tilt), the touchpad aims Pan/Tilt with 1 finger and Master intensity with 2 fingers, holding PS engages the gyro clutch, and Options opens the HUD card."))
 
         case .rendering:
             heading(L("Styles de rendu, soleil et fond de scène", "Shading styles, sun and backdrop"))
@@ -541,10 +598,10 @@ struct HelpView: View {
                    L("Rayons X rend les faces semi-transparentes pour inspecter l'intérieur d'une scénographie ; Filaire n'affiche que les arêtes vectorielles.",
                      "X-Ray makes faces semi-transparent to inspect interior layouts; Wireframe displays only vector edges."))
             bullet(L("Éclairage Soleil ou Ponctuel (⌥⌘L)", "Sun or Point lighting (⌥⌘L)"),
-                   L("Basculez entre un éclairage directionnel solaire (azimut/hauteur + ombres) et un éclairage ponctuel omnidirectionnel. En mode Ponctuel, SimpleSKP utilise automatiquement les projecteurs/lumières détectés dans la scène .skp, ou crée par défaut une lumière au centre de la géométrie dont vous pouvez ajuster les coordonnées X, Y, Z et l'intensité.",
+                   L("Basculer entre un éclairage directionnel solaire (azimut/hauteur + ombres) et un éclairage ponctuel omnidirectionnel. En mode Ponctuel, SimpleSKP utilise automatiquement les projecteurs/lumières détectés dans la scène .skp, ou crée par défaut une lumière au centre de la géométrie dont les coordonnées X, Y, Z et l'intensité sont réglables.",
                      "Switch between directional sun lighting (azimuth/elevation + shadows) and omnidirectional point lighting. In Point mode, SimpleSKP automatically uses light fixtures detected in the .skp scene, or creates a default light at the center of the geometry with adjustable X, Y, Z coordinates and intensity."))
             bullet(L("Importance SSAO, Grille & Couleur du fond", "SSAO strength, Grid & Background color"),
-                   L("Ajustez l'importance de l'occlusion ambiante SSAO (0 % à 200 %, ⌥⌘A), affichez la grille et les axes XYZ (⌥⌘G), et choisissez le fond parmi Ciel architectural, Studio sombre, Papier chaud ou n'importe quelle couleur personnalisée.",
+                   L("Ajuster l'importance de l'occlusion ambiante SSAO (0 % à 200 %, ⌥⌘A), afficher la grille et les axes XYZ (⌥⌘G), et choisir le fond parmi Ciel architectural, Studio sombre, Papier chaud ou toute couleur personnalisée.",
                      "Adjust SSAO ambient occlusion strength (0% to 200%, ⌥⌘A), toggle the ground grid and XYZ axes (⌥⌘G), and pick the backdrop from Architectural Sky, Dark Studio, Warm Paper, or any custom color."))
 
         case .scenesAndLayers:
@@ -572,8 +629,8 @@ struct HelpView: View {
                    L("/simpleskp/scene/index <i>, /simpleskp/scene/name <s>, /simpleskp/scene/next, /simpleskp/style <textured|clay|xray|wireframe>, /simpleskp/lighting/mode <sun|point>, /simpleskp/sun/angles <az el>, /simpleskp/light/position <x y z>, /simpleskp/light/intensity <0..3>.",
                      "/simpleskp/scene/index <i>, /simpleskp/scene/name <s>, /simpleskp/scene/next, /simpleskp/style <textured|clay|xray|wireframe>, /simpleskp/lighting/mode <sun|point>, /simpleskp/sun/angles <az el>, /simpleskp/light/position <x y z>, /simpleskp/light/intensity <0..3>."))
             bullet(L("API HTTP /v1 & Serveur MCP (simpleskp-mcp)", "HTTP /v1 API & MCP Server (simpleskp-mcp)"),
-                   L("Le binaire simpleskp-mcp (livré dans SimpleSKP.app/Contents/MacOS/simpleskp-mcp) expose les outils simpleskp_state, simpleskp_open, simpleskp_camera, simpleskp_scene, simpleskp_layers, simpleskp_rendering et simpleskp_snapshot via l'API HTTP locale 127.0.0.1:17950/v1.",
-                     "The simpleskp-mcp binary (bundled in SimpleSKP.app/Contents/MacOS/simpleskp-mcp) exposes simpleskp_state, simpleskp_open, simpleskp_camera, simpleskp_scene, simpleskp_layers, simpleskp_rendering, and simpleskp_snapshot tools via the local HTTP API at 127.0.0.1:17950/v1."))
+                   L("Le binaire simpleskp-mcp (livré dans SimpleSKP.app/Contents/MacOS/simpleskp-mcp) expose 12 outils MCP (simpleskp_state, simpleskp_open, simpleskp_camera, simpleskp_scene, simpleskp_layers, simpleskp_rendering, simpleskp_snapshot, simpleskp_projector, simpleskp_millumin, simpleskp_section, simpleskp_techsheet, simpleskp_help) via l'API HTTP locale 127.0.0.1:17950/v1.",
+                     "The simpleskp-mcp binary (bundled in SimpleSKP.app/Contents/MacOS/simpleskp-mcp) exposes 12 MCP tools (simpleskp_state, simpleskp_open, simpleskp_camera, simpleskp_scene, simpleskp_layers, simpleskp_rendering, simpleskp_snapshot, simpleskp_projector, simpleskp_millumin, simpleskp_section, simpleskp_techsheet, simpleskp_help) via the local HTTP API at 127.0.0.1:17950/v1."))
 
         case .sdkAndFiles:
             heading(L("SDK SketchUp embarqué et interopérabilité", "Embedded SketchUp SDK and interoperability"))
@@ -668,6 +725,11 @@ struct HelpView: View {
 struct SettingsView: View {
     @State private var language = Localization.current
     @State private var twoFingerScrollZooms = Preferences.twoFingerScrollZooms
+    @State private var spaceMouseMode = Preferences.spaceMouseMode
+    @State private var dualShockSpeedGear = Preferences.dualShockSpeedGear
+    @State private var dualShockAllowBackground = Preferences.dualShockAllowBackground
+    @State private var dualShockDarkStageLED = Preferences.dualShockDarkStageLED
+    @State private var dualShockHapticsEnabled = Preferences.dualShockHapticsEnabled
     @State private var showsEdges = Preferences.showsEdges
     @State private var shadowsEnabled = Preferences.shadowsEnabled
     @State private var ambientOcclusionEnabled = Preferences.ambientOcclusionEnabled
@@ -723,6 +785,49 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 190)
                 .onChange(of: twoFingerScrollZooms) { _, value in Preferences.twoFingerScrollZooms = value }
+            }
+            FieldRow(label: L("Mode SpaceMouse", "SpaceMouse mode"), width: 150) {
+                Picker("", selection: $spaceMouseMode) {
+                    Text(L("Orbite (ORB)", "Orbit (ORB)")).tag(SpaceMouseMode.orbit)
+                    Text(L("Survol (6D)", "Free Fly (6D)")).tag(SpaceMouseMode.cameraFly)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 190)
+                .onChange(of: spaceMouseMode) { _, value in Preferences.spaceMouseMode = value }
+            }
+            FieldRow(label: L("Allure manette PS4", "PS4 controller speed"), width: 150) {
+                Picker("", selection: $dualShockSpeedGear) {
+                    Text("Cine").tag(DualShockSpeedGear.velvet)
+                    Text("Normal").tag(DualShockSpeedGear.normal)
+                    Text("Sport").tag(DualShockSpeedGear.fast)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 220)
+                .onChange(of: dualShockSpeedGear) { _, value in Preferences.dualShockSpeedGear = value }
+            }
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                GridRow {
+                    Toggle(L("Manette PS4 en arrière-plan", "PS4 controller in background"), isOn: $dualShockAllowBackground)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text.swiftUI)
+                        .onChange(of: dualShockAllowBackground) { _, value in Preferences.dualShockAllowBackground = value }
+                    Toggle(L("Barre LED éteinte (Régie Noire)", "Lightbar off (Dark Stage)"), isOn: $dualShockDarkStageLED)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text.swiftUI)
+                        .onChange(of: dualShockDarkStageLED) { _, value in Preferences.dualShockDarkStageLED = value }
+                }
+                GridRow {
+                    Toggle(L("Retours haptiques PS4 / PS5", "PS4 / PS5 haptic detents"), isOn: $dualShockHapticsEnabled)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text.swiftUI)
+                        .onChange(of: dualShockHapticsEnabled) { _, value in Preferences.dualShockHapticsEnabled = value }
+                    Color.clear.frame(height: 1)
+                }
             }
 
             Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)

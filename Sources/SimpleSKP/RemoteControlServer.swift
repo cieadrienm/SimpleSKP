@@ -408,7 +408,10 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                         Darwin.accept(boundFD, $0, &clen)
                     }
                 }
-                if cfd < 0 { break }
+                if cfd < 0 {
+                    if errno == EINTR || errno == EAGAIN { continue }
+                    break
+                }
                 var one: Int32 = 1
                 setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
                 setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -432,10 +435,12 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
 
     // MARK: - Bonjour (`_oscjson._tcp.` & `_osc._udp.`)
 
-    func publishBonjourServices(serviceName: String = "SimpleSKP") {
+    func publishBonjourServices(serviceName: String = "SimpleSKP", resetRetry: Bool = true) {
         oscQueryNetService?.stop()
         oscUDPNetService?.stop()
-        bonjourRenameAttempted = false
+        if resetRetry {
+            bonjourRenameAttempted = false
+        }
 
         if httpListenFD >= 0, httpPort > 0 {
             let oscQuery = NetService(domain: "", type: "_oscjson._tcp.", name: serviceName, port: Int32(httpPort))
@@ -458,7 +463,7 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
             guard let self else { return }
             if code == NetService.ErrorCode.collisionError.rawValue && !self.bonjourRenameAttempted {
                 self.bonjourRenameAttempted = true
-                self.publishBonjourServices(serviceName: "SimpleSKP \(self.httpPort)")
+                self.publishBonjourServices(serviceName: "SimpleSKP \(self.httpPort)", resetRetry: false)
             }
         }
     }
@@ -466,7 +471,7 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
     // MARK: - OSC Feedback (`127.0.0.1:9151`)
 
     func sendCameraFeedbackIfNeeded(from model: DocumentModel) {
-        guard !isApplyingRemoteOSC, Preferences.oscFeedbackEnabled else { return }
+        guard !isApplyingRemoteOSC, Preferences.oscFeedbackEnabled, model === activeModel else { return }
         let now = CFAbsoluteTimeGetCurrent()
         guard now - lastFeedbackTime >= (1.0 / 60.0) else { return }
         lastFeedbackTime = now
@@ -761,6 +766,54 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
 
         case "projectors", "projector", "vp":
             let sub = route.count > 1 ? route[1] : "frustum_only"
+            if let oneBased = Int(sub), oneBased >= 1, model.videoProjectors.indices.contains(oneBased - 1) {
+                let idx = oneBased - 1
+                let prop = route.count > 2 ? route[2] : "intensity"
+                switch prop {
+                case "intensity", "dimmer", "level":
+                    if let f = message.float(at: 0) {
+                        model.videoProjectors[idx].intensity = simd_clamp(f, 0.0, 3.0)
+                        model.syncProjectorsToScene()
+                    }
+                case "enabled", "enable", "on":
+                    if let b = message.bool(at: 0) {
+                        model.videoProjectors[idx].isEnabled = b
+                        model.syncProjectorsToScene()
+                    }
+                case "color", "rgb":
+                    if let r = message.float(at: 0), let g = message.float(at: 1), let b = message.float(at: 2) {
+                        model.videoProjectors[idx].lightColor = simd_clamp(SIMD3<Float>(r, g, b), .zero, SIMD3<Float>(repeating: 1))
+                        if let w = message.float(at: 3) {
+                            model.videoProjectors[idx].whiteChannel = simd_clamp(w, 0.0, 1.0)
+                        }
+                        model.syncProjectorsToScene()
+                    }
+                case "white", "w":
+                    if let w = message.float(at: 0) {
+                        model.videoProjectors[idx].whiteChannel = simd_clamp(w, 0.0, 1.0)
+                        model.syncProjectorsToScene()
+                    }
+                case "throwratio", "throw_ratio", "zoom":
+                    if let tr = message.float(at: 0) {
+                        model.videoProjectors[idx].throwRatio = tr
+                        model.videoProjectors[idx].sanitize()
+                        model.syncProjectorsToScene()
+                    }
+                case "pan":
+                    if let deg = message.float(at: 0) {
+                        model.videoProjectors[idx].setPanTilt(panDegrees: deg, tiltDegrees: model.videoProjectors[idx].tiltDegrees)
+                        model.syncProjectorsToScene()
+                    }
+                case "tilt":
+                    if let deg = message.float(at: 0) {
+                        model.videoProjectors[idx].setPanTilt(panDegrees: model.videoProjectors[idx].panDegrees, tiltDegrees: deg)
+                        model.syncProjectorsToScene()
+                    }
+                default:
+                    break
+                }
+                return
+            }
             switch sub {
             case "frustum_only", "frustumonly", "fast":
                 if let b = message.bool(at: 0) {
@@ -777,6 +830,55 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
             case "reflux", "ref_lux", "calibration":
                 if let f = message.float(at: 0) {
                     model.setPhotometricReferenceLux(f)
+                }
+            case "heatmap", "coverage", "overlap":
+                if let b = message.bool(at: 0) {
+                    model.setProjectorCoverageHeatmap(b)
+                } else {
+                    model.toggleProjectorCoverageHeatmap()
+                }
+            default:
+                break
+            }
+
+        case "millumin", "cue", "cues":
+            let sub = route.count > 1 ? route[1] : "cue"
+            switch sub {
+            case "next":
+                model.nextMilluminCue()
+            case "prev", "previous":
+                model.previousMilluminCue()
+            case "cue", "index", "select":
+                if let idx = message.int(at: 0) {
+                    model.applyMilluminCue(at: idx)
+                }
+            default:
+                break
+            }
+
+        case "section", "clip":
+            let sub = route.count > 1 ? route[1] : "enabled"
+            switch sub {
+            case "enabled", "enable", "on":
+                if let b = message.bool(at: 0) {
+                    model.setSectionPlane(enabled: b)
+                } else {
+                    model.toggleSectionPlane()
+                }
+            case "axis":
+                if let i = message.int(at: 0) {
+                    model.setSectionPlane(axis: i)
+                } else if let s = message.string(at: 0)?.lowercased() {
+                    let axis = (s == "x") ? 0 : (s == "y" ? 1 : 2)
+                    model.setSectionPlane(axis: axis)
+                }
+            case "position", "pos", "z":
+                if let f = message.float(at: 0) {
+                    model.setSectionPlane(enabled: true, position: f)
+                }
+            case "inverted", "flip":
+                if let b = message.bool(at: 0) {
+                    model.setSectionPlane(inverted: b)
                 }
             default:
                 break
@@ -972,8 +1074,7 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                 path: "/simpleskp/camera/orientation",
                 typeTag: "ff",
                 description: "Orientation caméra : Azimut/Lacet (-180..180°) et Inclinaison/Tangage (-89..89°)",
-                min: -180.0,
-                max: 180.0,
+                componentRanges: [(-180.0, 180.0), (-89.0, 89.0)],
                 values: [yaw, pitch]
             ),
             OSCQueryParameterSpec(
@@ -1201,8 +1302,7 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                 path: "/simpleskp/sun/angles",
                 typeTag: "ff",
                 description: "Orientation du soleil : Azimut (-180..180°) et Hauteur (8..85°)",
-                min: -180.0,
-                max: 180.0,
+                componentRanges: [(-180.0, 180.0), (8.0, 85.0)],
                 values: [sunAz, sunEl]
             ),
             OSCQueryParameterSpec(
@@ -1284,7 +1384,121 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                 values: [Double(bg.x), Double(bg.y), Double(bg.z), 1.0],
                 unit: ["color.rgba"]
             ),
-        ]
+            // Projectors, Stage Lights, Section Plane, Millumin Cues & Syphon for OSCScore
+            OSCQueryParameterSpec(
+                path: "/simpleskp/projectors/photometric",
+                typeTag: "i",
+                description: "Simulation photométrique réaliste en Lux (0/1)",
+                min: 0.0,
+                max: 1.0,
+                values: [(model?.photometricSimulation ?? true) ? 1 : 0]
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/projectors/ref_lux",
+                typeTag: "f",
+                description: "Étalonnage photométrique de référence en Lux (50..2000 lx)",
+                min: 50.0,
+                max: 2000.0,
+                values: [Double(model?.photometricReferenceLux ?? 250.0)]
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/projectors/frustum_only",
+                typeTag: "i",
+                description: "Afficher uniquement les volumes de projection 3D (0/1)",
+                min: 0.0,
+                max: 1.0,
+                values: [(model?.projectorsFrustumOnly ?? false) ? 1 : 0]
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/projectors/heatmap",
+                typeTag: "i",
+                description: "Carte de recouvrement multi-VP fausses couleurs (0/1)",
+                min: 0.0,
+                max: 1.0,
+                values: [(model?.projectorCoverageHeatmap ?? false) ? 1 : 0]
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/section/enabled",
+                typeTag: "i",
+                description: "Activer le plan de coupe architectural (0/1)",
+                min: 0.0,
+                max: 1.0,
+                values: [(model?.sectionPlaneEnabled ?? false) ? 1 : 0]
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/section/axis",
+                typeTag: "i",
+                description: "Axe du plan de coupe (0=X, 1=Y, 2=Z)",
+                min: 0.0,
+                max: 2.0,
+                values: [model?.sectionPlaneAxis ?? 2]
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/section/position",
+                typeTag: "f",
+                description: "Position du plan de coupe en mètres",
+                min: posRange.lowerBound,
+                max: posRange.upperBound,
+                values: [Double(model?.sectionPlanePosition ?? 10.0)]
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/millumin/cue",
+                typeTag: "i",
+                description: "Index de l'état lumineux Millumin actif",
+                min: 0.0,
+                max: Double(max(0, (model?.milluminCues.count ?? 1) - 1)),
+                values: [model?.activeMilluminCueIndex ?? 0]
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/millumin/next",
+                typeTag: "I",
+                access: 2,
+                description: "État lumineux Millumin suivant"
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/millumin/prev",
+                typeTag: "I",
+                access: 2,
+                description: "État lumineux Millumin précédent"
+            ),
+            OSCQueryParameterSpec(
+                path: "/simpleskp/syphon/enabled",
+                typeTag: "i",
+                description: "Publication Syphon du viewport 3D (0/1)",
+                min: 0.0,
+                max: 1.0,
+                values: [(model?.syphonOutputEnabled ?? false) ? 1 : 0]
+            ),
+        ] + (model?.videoProjectors.prefix(16).enumerated().flatMap { idx, p -> [OSCQueryParameterSpec] in
+            let n = idx + 1
+            return [
+                OSCQueryParameterSpec(
+                    path: "/simpleskp/projectors/\(n)/intensity",
+                    typeTag: "f",
+                    description: "\(p.name) — Intensité / Gradateur (0..3)",
+                    min: 0.0,
+                    max: 3.0,
+                    values: [Double(p.intensity)]
+                ),
+                OSCQueryParameterSpec(
+                    path: "/simpleskp/projectors/\(n)/enabled",
+                    typeTag: "i",
+                    description: "\(p.name) — Actif (0/1)",
+                    min: 0.0,
+                    max: 1.0,
+                    values: [p.isEnabled ? 1 : 0]
+                ),
+                OSCQueryParameterSpec(
+                    path: "/simpleskp/projectors/\(n)/color",
+                    typeTag: "ffff",
+                    description: "\(p.name) — Couleur RGBW (0..1)",
+                    min: 0.0,
+                    max: 1.0,
+                    values: [Double(p.lightColor.x), Double(p.lightColor.y), Double(p.lightColor.z), Double(p.whiteChannel)],
+                    unit: ["color.rgba"]
+                ),
+            ]
+        } ?? [])
     }
 
     // MARK: - HTTP Connection Handling (`/v1` + OSCQuery)
@@ -1307,11 +1521,13 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                 for line in headerStr.split(separator: "\r\n").dropFirst() {
                     let parts = line.split(separator: ":", maxSplits: 1)
                     if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "content-length" {
-                        expectedContentLength = Int(parts[1].trimmingCharacters(in: .whitespaces)) ?? 0
+                        let parsedLen = Int(parts[1].trimmingCharacters(in: .whitespaces)) ?? 0
+                        if parsedLen < 0 || parsedLen > 4 * 1024 * 1024 { return }
+                        expectedContentLength = parsedLen
                     }
                 }
             }
-            if let end = headerEndIndex, buffer.count >= end + expectedContentLength {
+            if let end = headerEndIndex, buffer.count - end >= expectedContentLength {
                 break
             }
             if buffer.count > 4 * 1024 * 1024 { return }
@@ -1329,7 +1545,7 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
         let path = rawPath.removingPercentEncoding ?? rawPath
         let query = pathParts.count > 1 ? String(pathParts[1]) : ""
 
-        let bodyEnd = min(buffer.count, end + expectedContentLength)
+        let bodyEnd = end + min(buffer.count - end, expectedContentLength)
         let bodyData = end < bodyEnd ? Data(buffer[end..<bodyEnd]) : Data()
         let jsonArgs = ((try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]) ?? [:]
 
@@ -1337,8 +1553,9 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
         let attrQuery = query.split(separator: "&").first.flatMap { $0.split(separator: "=").first }.map(String.init) ?? ""
         if (method == "GET" || method == "HEAD") && attrQuery == "HOST_INFO" {
             let hostDict = OSCQueryTree.hostInfoJSON(name: "SimpleSKP", oscPort: cachedOSCInPortBox.get())
-            let body = (method == "HEAD") ? Data() : ((try? JSONSerialization.data(withJSONObject: hostDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8))
-            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            let fullBody = (try? JSONSerialization.data(withJSONObject: hostDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
+            let body = (method == "HEAD") ? Data() : fullBody
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: \(fullBody.count)\r\nConnection: close\r\n\r\n"
             var response = Data(header.utf8)
             response.append(body)
             response.withUnsafeBytes { ptr in
@@ -1371,19 +1588,30 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                 contentTypeBox: contentTypeBox
             )
         }
-        _ = sem.wait(timeout: .now() + 15.0)
+        let waitResult = sem.wait(timeout: .now() + 15.0)
+        let fullBody: Data
+        let code: Int
+        let ctype: String
+        if waitResult == .timedOut {
+            fullBody = Data("{\"error\":\"Request timed out\"}".utf8)
+            code = 504
+            ctype = "application/json; charset=utf-8"
+        } else {
+            fullBody = box.get()
+            code = statusBox.get()
+            ctype = contentTypeBox.get()
+        }
 
-        let body = method == "HEAD" ? Data() : box.get()
-        let code = statusBox.get()
-        let ctype = contentTypeBox.get()
+        let body = method == "HEAD" ? Data() : fullBody
         let reason: String = switch code {
         case 200: "OK"
         case 204: "No Content"
         case 400: "Bad Request"
         case 404: "Not Found"
+        case 504: "Gateway Timeout"
         default: "Error"
         }
-        let header = "HTTP/1.1 \(code) \(reason)\r\nContent-Type: \(ctype)\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 \(code) \(reason)\r\nContent-Type: \(ctype)\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: \(fullBody.count)\r\nConnection: close\r\n\r\n"
         var response = Data(header.utf8)
         response.append(body)
         response.withUnsafeBytes { ptr in
@@ -1506,17 +1734,18 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
         case ("POST", "/v1/scene"):
             guard let model = activeModel else {
                 statusBox.set(400)
-                writeJSON(["error": "No .skp document is currently open"])
+                writeJSON(["error": "No document is currently open"])
                 return
             }
+            let slow = (args["slow"] as? Bool) ?? false
             if let action = (args["action"] as? String)?.lowercased() {
-                if action == "next" { model.nextScene() }
-                else if action == "prev" || action == "previous" { model.previousScene() }
+                if action == "next" { model.nextScene(slow: slow) }
+                else if action == "prev" || action == "previous" { model.previousScene(slow: slow) }
             } else if let idx = (args["index"] as? Int) ?? (args["index"] as? Double).map(Int.init) {
-                model.selectScene(idx)
+                model.selectScene(idx, slow: slow)
             } else if let name = args["name"] as? String,
                       let idx = model.skp?.scenes.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
-                model.selectScene(idx)
+                model.selectScene(idx, slow: slow)
             }
             writeJSON([
                 "ok": true,
@@ -1580,6 +1809,183 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                 "ok": true,
                 "rendering": buildRenderingDictionary(model: model),
             ])
+
+        case ("POST", "/v1/projector"), ("POST", "/v1/projectors"):
+            guard let model = activeModel else {
+                statusBox.set(400)
+                writeJSON(["error": "No document is currently open"])
+                return
+            }
+            if (args["action"] as? String)?.lowercased() == "compatible_lenses" {
+                let width = (args["width"] as? NSNumber)?.floatValue ?? 6.0
+                let distance = (args["distance"] as? NSNumber)?.floatValue ?? 5.0
+                let vOff = (args["verticalOffset"] as? NSNumber)?.floatValue ?? 0.0
+                let matches = VideoProjector.compatibleVideoProjectors(forWidth: width, atDistance: distance, verticalOffsetMeters: vOff)
+                writeJSON([
+                    "ok": true,
+                    "requiredThrowRatio": distance / max(width, 0.05),
+                    "matches": matches.map { m in
+                        [
+                            "specID": m.spec.id,
+                            "model": m.spec.displayName,
+                            "lumens": m.spec.lumens,
+                            "throwRange": [m.spec.minThrowRatio, m.spec.maxThrowRatio],
+                            "requiredThrowRatio": m.requiredThrowRatio,
+                            "requiredShiftV": m.requiredShiftV,
+                            "maxLensShiftV": m.spec.maxLensShiftV,
+                            "lensShiftSaturated": m.lensShiftSaturated,
+                            "pixelPitchMM": (width * 1000.0) / Float(max(m.spec.nativeWidth, 1)),
+                        ] as [String: Any]
+                    },
+                ])
+                return
+            }
+            let found = applyProjectorJSON(args, to: model)
+            if !found {
+                statusBox.set(404)
+                writeJSON(["error": "Projector or stage light not found"])
+                return
+            }
+            writeJSON([
+                "ok": true,
+                "videoProjectors": buildProjectorArray(model: model),
+            ])
+
+        case ("POST", "/v1/millumin"):
+            guard let model = activeModel else {
+                statusBox.set(400)
+                writeJSON(["error": "No document is currently open"])
+                return
+            }
+            let action = (args["action"] as? String)?.lowercased() ?? "cue"
+            switch action {
+            case "import":
+                guard let path = args["path"] as? String, !path.isEmpty else {
+                    statusBox.set(400)
+                    writeJSON(["error": "Missing 'path' to .millumin project"])
+                    return
+                }
+                let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+                model.importMilluminProject(from: url)
+            case "next":
+                model.nextMilluminCue()
+            case "prev", "previous":
+                model.previousMilluminCue()
+            default:
+                if let idx = (args["index"] as? Int) ?? (args["index"] as? Double).map(Int.init) {
+                    model.applyMilluminCue(at: idx)
+                } else if let title = args["title"] as? String,
+                          let idx = model.milluminCues.firstIndex(where: { $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame }) {
+                    model.applyMilluminCue(at: idx)
+                }
+            }
+            writeJSON([
+                "ok": true,
+                "boardName": model.milluminBoardName ?? NSNull(),
+                "activeCueIndex": model.activeMilluminCueIndex ?? NSNull(),
+                "cueCount": model.milluminCues.count,
+                "cues": model.milluminCues.enumerated().map { idx, cue in
+                    ["index": idx, "title": cue.title, "transitionDuration": cue.transitionDuration] as [String: Any]
+                },
+            ])
+
+        case ("POST", "/v1/section"):
+            guard let model = activeModel else {
+                statusBox.set(400)
+                writeJSON(["error": "No document is currently open"])
+                return
+            }
+            let enabled = args["enabled"] as? Bool
+            var axis: Int? = (args["axis"] as? Int) ?? (args["axis"] as? Double).map(Int.init)
+            if axis == nil, let axisStr = (args["axis"] as? String)?.lowercased() {
+                axis = (axisStr == "x") ? 0 : (axisStr == "y" ? 1 : 2)
+            }
+            let pos = (args["position"] as? NSNumber)?.floatValue
+            let inv = args["inverted"] as? Bool
+            model.setSectionPlane(enabled: enabled, axis: axis, position: pos, inverted: inv)
+            writeJSON([
+                "ok": true,
+                "enabled": model.sectionPlaneEnabled,
+                "axis": ["x", "y", "z"][max(0, min(2, model.sectionPlaneAxis))],
+                "position": model.sectionPlanePosition,
+                "inverted": model.sectionPlaneInverted,
+            ])
+
+        case ("POST", "/v1/bookmark"), ("POST", "/v1/bookmarks"):
+            guard let model = activeModel else {
+                statusBox.set(400)
+                writeJSON(["error": "No document is currently open"])
+                return
+            }
+            let action = (args["action"] as? String)?.lowercased() ?? "add"
+            let slow = (args["slow"] as? Bool) ?? false
+            switch action {
+            case "add":
+                model.addCameraBookmark(name: args["name"] as? String)
+            case "select":
+                if let idx = (args["index"] as? Int) ?? (args["index"] as? Double).map(Int.init) {
+                    model.selectCameraBookmark(at: idx, slow: slow)
+                } else if let name = args["name"] as? String,
+                          let idx = model.cameraBookmarks.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                    model.selectCameraBookmark(at: idx, slow: slow)
+                }
+            case "remove", "delete":
+                if let idx = (args["index"] as? Int) ?? (args["index"] as? Double).map(Int.init) {
+                    model.removeCameraBookmark(at: idx)
+                }
+            default:
+                break
+            }
+            writeJSON([
+                "ok": true,
+                "bookmarks": model.cameraBookmarks.enumerated().map { idx, bm in
+                    ["index": idx, "name": bm.name] as [String: Any]
+                },
+            ])
+
+        case ("GET", "/v1/techsheet"), ("POST", "/v1/techsheet"):
+            guard let model = activeModel else {
+                statusBox.set(400)
+                writeJSON(["error": "No document is currently open"])
+                return
+            }
+            let fmt = (args["format"] as? String)?.lowercased() ?? "markdown"
+            let content = (fmt == "csv") ? model.exportTechnicalSheetCSV() : model.exportTechnicalSheetMarkdown()
+            if let savePath = args["path"] as? String, !savePath.isEmpty {
+                let url = URL(fileURLWithPath: (savePath as NSString).expandingTildeInPath)
+                do {
+                    try content.write(to: url, atomically: true, encoding: .utf8)
+                    writeJSON(["ok": true, "format": fmt, "path": url.path, "bytes": content.utf8.count])
+                } catch {
+                    statusBox.set(500)
+                    writeJSON(["error": error.localizedDescription])
+                }
+            } else {
+                writeJSON(["ok": true, "format": fmt, "content": content])
+            }
+
+        case ("POST", "/v1/project/save"):
+            guard let model = activeModel else {
+                statusBox.set(400)
+                writeJSON(["error": "No document is currently open"])
+                return
+            }
+            let targetURL: URL?
+            if let path = args["path"] as? String, !path.isEmpty {
+                var url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+                if url.pathExtension.lowercased() != "sskp" { url = url.appendingPathExtension("sskp") }
+                targetURL = url
+            } else {
+                targetURL = model.sskpURL
+            }
+            guard let url = targetURL else {
+                statusBox.set(400)
+                writeJSON(["error": "Missing 'path' for .sskp project save"])
+                return
+            }
+            let ok = model.writeSSKPProject(to: url)
+            if !ok { statusBox.set(500) }
+            writeJSON(["ok": ok, "path": url.path])
 
         case ("GET", "/v1/snapshot.png"):
             if let model = activeModel, model.isReady,
@@ -1826,6 +2232,233 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
             if let syphonOn = (args["syphonOutputEnabled"] as? Bool ?? args["syphon"] as? Bool) {
                 model.setSyphonOutputEnabled(syphonOn)
             }
+            if let heatmap = (args["coverageHeatmap"] as? Bool ?? args["projectorCoverageHeatmap"] as? Bool) {
+                model.setProjectorCoverageHeatmap(heatmap)
+            }
+            if let shadowQ = (args["shadowQuality"] as? String)?.lowercased() {
+                model.setShadowQuality(shadowQ != "low")
+            }
+            if let secOn = args["sectionPlaneEnabled"] as? Bool {
+                model.setSectionPlane(enabled: secOn)
+            }
+        }
+    }
+
+    @discardableResult
+    func applyProjectorJSON(_ args: [String: Any], to model: DocumentModel) -> Bool {
+        var didFind = true
+        model.performBatchedRemoteUpdate {
+            let action = (args["action"] as? String)?.lowercased()
+            let axisX = (args["axisX"] as? NSNumber)?.floatValue ?? 0
+
+            if action == "add" {
+                let specID = args["specID"] as? String
+                let isStageLight = (args["isStageLight"] as? Bool) ?? false
+                let chosenSpec: ProjectorSpec
+                if let specID {
+                    chosenSpec = ProjectorCatalog.spec(for: specID)
+                } else {
+                    chosenSpec = isStageLight ? .showtecPerformerProfileMini : .optomaZU920ST
+                }
+                model.addVideoProjector(spec: chosenSpec)
+                let newIdx = model.videoProjectors.count - 1
+                if model.videoProjectors.indices.contains(newIdx) {
+                    applyProjectorFieldEdits(args, index: newIdx, to: model)
+                }
+                return
+            }
+
+            var targetIndex: Int? = (args["index"] as? Int) ?? (args["index"] as? Double).map(Int.init)
+            if targetIndex == nil, let name = args["name"] as? String {
+                targetIndex = model.videoProjectors.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame })
+                if targetIndex == nil {
+                    didFind = false
+                    return
+                }
+            }
+            let idx = targetIndex ?? model.selectedVideoProjectorIndex
+
+            if action == "duplicate_symmetric" || action == "duplicatesymmetric" {
+                guard model.videoProjectors.indices.contains(idx) else { didFind = false; return }
+                model.selectVideoProjector(idx)
+                model.duplicateSelectedProjectorSymmetricAcrossStage(axisX: axisX)
+                return
+            }
+            if action == "mirror" || action == "symmetric" {
+                guard model.videoProjectors.indices.contains(idx) else { didFind = false; return }
+                model.selectVideoProjector(idx)
+                model.mirrorSelectedProjectorsAcrossStage(axisX: axisX)
+                return
+            }
+            if action == "remove" || action == "delete" {
+                guard model.videoProjectors.indices.contains(idx) else { didFind = false; return }
+                model.removeVideoProjector(idx)
+                return
+            }
+            if action == "select" {
+                guard model.videoProjectors.indices.contains(idx) else { didFind = false; return }
+                model.selectVideoProjector(idx)
+                return
+            }
+            if action == "look_through" || action == "lookthrough" {
+                guard model.videoProjectors.indices.contains(idx) else { didFind = false; return }
+                model.selectVideoProjector(idx)
+                model.lookThroughSelectedProjector()
+                return
+            }
+            if action == "aim_down" || action == "douche" {
+                guard model.videoProjectors.indices.contains(idx) else { didFind = false; return }
+                model.selectVideoProjector(idx)
+                model.aimSelectedProjectorStraightDown()
+                return
+            }
+
+            guard model.videoProjectors.indices.contains(idx) else { didFind = false; return }
+            applyProjectorFieldEdits(args, index: idx, to: model)
+        }
+        return didFind
+    }
+
+    private func applyProjectorFieldEdits(_ args: [String: Any], index idx: Int, to model: DocumentModel) {
+        model.recordUndoable(L("Modification VP", "Modify VP")) {
+            if let specID = args["specID"] as? String, !specID.isEmpty {
+                let s = ProjectorCatalog.spec(for: specID)
+                model.videoProjectors[idx].specID = s.id
+            }
+            if let pos = args["position"] as? [NSNumber], pos.count >= 3 {
+                model.videoProjectors[idx].position = SIMD3<Float>(pos[0].floatValue, pos[1].floatValue, pos[2].floatValue)
+            }
+            if let tgt = args["target"] as? [NSNumber], tgt.count >= 3 {
+                model.videoProjectors[idx].target = SIMD3<Float>(tgt[0].floatValue, tgt[1].floatValue, tgt[2].floatValue)
+            }
+            if let pan = (args["panDegrees"] as? NSNumber)?.floatValue ?? (args["pan"] as? NSNumber)?.floatValue {
+                let tilt = (args["tiltDegrees"] as? NSNumber)?.floatValue ?? (args["tilt"] as? NSNumber)?.floatValue ?? model.videoProjectors[idx].tiltDegrees
+                model.videoProjectors[idx].setPanTilt(panDegrees: pan, tiltDegrees: tilt)
+            } else if let tilt = (args["tiltDegrees"] as? NSNumber)?.floatValue ?? (args["tilt"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].setPanTilt(panDegrees: model.videoProjectors[idx].panDegrees, tiltDegrees: tilt)
+            }
+            if let shiftH = (args["lensShiftH"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].lensShiftH = shiftH
+            }
+            if let shiftV = (args["lensShiftV"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].lensShiftV = shiftV
+            }
+            if let roll = (args["rollDegrees"] as? NSNumber)?.floatValue ?? (args["roll"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].rollDegrees = roll
+            }
+            if let tr = (args["throwRatio"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].throwRatio = tr
+            }
+            if let beam = (args["beamAngleDegrees"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].beamAngleDegrees = beam
+            }
+            if let newName = args["newName"] as? String, !newName.isEmpty {
+                model.videoProjectors[idx].name = newName
+            }
+            if let patStr = args["pattern"] as? String, let pat = ProjectionPattern(rawValue: patStr) {
+                model.videoProjectors[idx].pattern = pat
+            }
+            if let imgPath = args["customImagePath"] as? String {
+                model.videoProjectors[idx].customImagePath = imgPath.isEmpty ? nil : imgPath
+            }
+            if let enabled = args["isEnabled"] as? Bool {
+                model.videoProjectors[idx].isEnabled = enabled
+            }
+            if let showsFrustum = args["showsFrustum"] as? Bool {
+                model.videoProjectors[idx].showsFrustum = showsFrustum
+            }
+            if let intensity = (args["intensity"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].intensity = intensity
+            }
+            if let reverb = (args["reverbIntensity"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].reverbIntensity = reverb
+            }
+            if let rgb = args["lightColor"] as? [NSNumber], rgb.count >= 3 {
+                model.videoProjectors[idx].lightColor = SIMD3<Float>(rgb[0].floatValue, rgb[1].floatValue, rgb[2].floatValue)
+            }
+            if let w = (args["whiteChannel"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].whiteChannel = w
+            }
+            if let soft = (args["edgeSoftness"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].edgeSoftness = soft
+            }
+            if let sh = args["shutters"] as? [NSNumber], sh.count >= 4 {
+                model.videoProjectors[idx].shutterLeft = sh[0].floatValue
+                model.videoProjectors[idx].shutterRight = sh[1].floatValue
+                model.videoProjectors[idx].shutterTop = sh[2].floatValue
+                model.videoProjectors[idx].shutterBottom = sh[3].floatValue
+            }
+            if let bl = args["blend"] as? [NSNumber], bl.count >= 4 {
+                model.videoProjectors[idx].blendLeft = bl[0].floatValue
+                model.videoProjectors[idx].blendRight = bl[1].floatValue
+                model.videoProjectors[idx].blendTop = bl[2].floatValue
+                model.videoProjectors[idx].blendBottom = bl[3].floatValue
+                if bl.count >= 5 { model.videoProjectors[idx].blendGamma = bl[4].floatValue }
+            }
+            if let bg = (args["blendGamma"] as? NSNumber)?.floatValue {
+                model.videoProjectors[idx].blendGamma = bg
+            }
+            if let uni = (args["dmxUniverse"] as? NSNumber)?.intValue {
+                model.videoProjectors[idx].dmxUniverse = uni
+            }
+            if let ch = (args["dmxChannel"] as? NSNumber)?.intValue {
+                model.videoProjectors[idx].dmxChannel = ch
+            }
+            if let dm = args["dmxMode"] as? String, !dm.isEmpty {
+                model.videoProjectors[idx].dmxMode = dm
+            }
+            model.videoProjectors[idx].sanitize()
+            model.syncProjectorsToScene()
+        }
+    }
+
+    private func buildProjectorArray(model: DocumentModel?) -> [[String: Any]] {
+        (model?.videoProjectors ?? []).enumerated().map { (idx, p) in
+            let surfaceDist = model?.actualSurfaceDistance(for: p)
+            let evalDist = surfaceDist ?? p.throwDistance
+            return [
+                "index": idx,
+                "name": p.name,
+                "specID": p.specID,
+                "model": p.spec.displayName,
+                "lumens": p.spec.lumens,
+                "effectiveLumens": p.effectiveLumens,
+                "isEnabled": p.isEnabled,
+                "position": [p.position.x, p.position.y, p.position.z],
+                "target": [p.target.x, p.target.y, p.target.z],
+                "rollDegrees": p.rollDegrees,
+                "throwRatio": p.throwRatio,
+                "throwDistance": p.throwDistance,
+                "lensShiftH": p.lensShiftH,
+                "lensShiftV": p.lensShiftV,
+                "surfaceDistance": surfaceDist ?? NSNull(),
+                "projectedWidth": p.projectedWidth(atDistance: evalDist),
+                "projectedHeight": p.projectedHeight(atDistance: evalDist),
+                "projectedAreaM2": p.projectedArea(atDistance: evalDist),
+                "projectedDiagonalM": p.projectedDiagonal(atDistance: evalDist),
+                "pixelPitchMM": p.pixelPitchMM(atDistance: evalDist),
+                "pixelsPerMeter": p.pixelsPerMeter(atDistance: evalDist),
+                "beamAngleDegrees": p.beamAngleDegrees,
+                "illuminanceLux": p.illuminanceLux(atDistance: evalDist),
+                "luminanceNits": p.surfaceLuminanceNits(atDistance: evalDist),
+                "lensTransmission": p.lensTransmission,
+                "intensity": p.intensity,
+                "reverbIntensity": p.reverbIntensity,
+                "pattern": p.pattern.rawValue,
+                "showsFrustum": p.showsFrustum,
+                "isStageLight": p.isStageLight,
+                "lightColor": [p.lightColor.x, p.lightColor.y, p.lightColor.z],
+                "whiteChannel": p.whiteChannel,
+                "edgeSoftness": p.edgeSoftness,
+                "shutters": [p.shutterLeft, p.shutterRight, p.shutterTop, p.shutterBottom],
+                "blend": [p.blendLeft, p.blendRight, p.blendTop, p.blendBottom, p.blendGamma],
+                "dmxUniverse": p.dmxUniverse,
+                "dmxChannel": p.dmxChannel,
+                "dmxMode": p.dmxMode,
+                "oflFixtureID": p.oflFixtureID ?? NSNull(),
+                "oflModeName": p.oflModeName ?? NSNull(),
+                "isSelected": model?.selectedVideoProjectorIndices.contains(idx) ?? false,
+            ] as [String: Any]
         }
     }
 
@@ -1900,6 +2533,14 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
             "projectorsFrustumOnly": model.projectorsFrustumOnly,
             "photometricSimulation": model.photometricSimulation,
             "photometricReferenceLux": model.photometricReferenceLux,
+            "projectorCoverageHeatmap": model.projectorCoverageHeatmap,
+            "shadowQuality": model.shadowQualityIsHigh ? "high" : "low",
+            "sectionPlane": [
+                "enabled": model.sectionPlaneEnabled,
+                "axis": ["x", "y", "z"][max(0, min(2, model.sectionPlaneAxis))],
+                "position": model.sectionPlanePosition,
+                "inverted": model.sectionPlaneInverted,
+            ] as [String: Any],
             "syphonOutputEnabled": model.syphonOutputEnabled,
             "syphonOutputResolution": model.syphonOutputResolution.rawValue,
             "backdropStyle": model.backdropStyle.rawValue,
@@ -1949,18 +2590,37 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                     "isEnabled": p.isEnabled,
                     "position": [p.position.x, p.position.y, p.position.z],
                     "target": [p.target.x, p.target.y, p.target.z],
+                    "rollDegrees": p.rollDegrees,
                     "throwRatio": p.throwRatio,
                     "throwDistance": p.throwDistance,
-                    "surfaceDistance": surfaceDist as Any,
+                    "lensShiftH": p.lensShiftH,
+                    "lensShiftV": p.lensShiftV,
+                    "surfaceDistance": surfaceDist ?? NSNull(),
                     "projectedWidth": p.projectedWidth(atDistance: evalDist),
                     "projectedHeight": p.projectedHeight(atDistance: evalDist),
                     "projectedAreaM2": p.projectedArea(atDistance: evalDist),
                     "projectedDiagonalM": p.projectedDiagonal(atDistance: evalDist),
+                    "pixelPitchMM": p.pixelPitchMM(atDistance: evalDist),
+                    "pixelsPerMeter": p.pixelsPerMeter(atDistance: evalDist),
+                    "beamAngleDegrees": p.beamAngleDegrees,
                     "illuminanceLux": p.illuminanceLux(atDistance: evalDist),
                     "luminanceNits": p.surfaceLuminanceNits(atDistance: evalDist),
                     "lensTransmission": p.lensTransmission,
                     "intensity": p.intensity,
+                    "reverbIntensity": p.reverbIntensity,
                     "pattern": p.pattern.rawValue,
+                    "showsFrustum": p.showsFrustum,
+                    "isStageLight": p.isStageLight,
+                    "lightColor": [p.lightColor.x, p.lightColor.y, p.lightColor.z],
+                    "whiteChannel": p.whiteChannel,
+                    "edgeSoftness": p.edgeSoftness,
+                    "shutters": [p.shutterLeft, p.shutterRight, p.shutterTop, p.shutterBottom],
+                    "blend": [p.blendLeft, p.blendRight, p.blendTop, p.blendBottom, p.blendGamma],
+                    "dmxUniverse": p.dmxUniverse,
+                    "dmxChannel": p.dmxChannel,
+                    "dmxMode": p.dmxMode,
+                    "oflFixtureID": p.oflFixtureID ?? NSNull(),
+                    "oflModeName": p.oflModeName ?? NSNull(),
                     "isSelected": model?.selectedVideoProjectorIndices.contains(idx) ?? false,
                 ] as [String: Any]
             },
@@ -2009,8 +2669,16 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
                 "POST /v1/open {\"path\":\"/path/to/model.skp\"}",
                 "POST /v1/scene {\"index\":0, \"name\":\"Scene 1\", \"action\":\"next|prev\"}",
                 "POST /v1/layers {\"all\":true, \"solo\":0, \"index\":1, \"visible\":false}",
-                "POST /v1/rendering {\"style\":\"textured|clay|xray|wireframe\",\"edges\":true,\"grid\":false,\"shadows\":true,\"ssao\":0.7,\"lightingMode\":\"sun|point\",\"sunAzimuth\":-135,\"sunElevation\":45,\"lightPosition\":[x,y,z],\"lightIntensity\":1.0,\"backdropStyle\":\"architecturalSky|studioDark|warmPaper|customColor\",\"backdropColor\":[r,g,b]}",
+                "POST /v1/rendering {\"style\":\"textured|clay|xray|wireframe\",\"edges\":true,\"grid\":false,\"shadows\":true,\"shadowQuality\":\"high|low\",\"ssao\":0.7,\"lightingMode\":\"sun|point\",\"sunAzimuth\":-135,\"sunElevation\":45,\"lightPosition\":[x,y,z],\"lightIntensity\":1.0,\"backdropStyle\":\"architecturalSky|studioDark|warmPaper|customColor\",\"backdropColor\":[r,g,b],\"photometricSimulation\":true,\"photometricReferenceLux\":250,\"coverageHeatmap\":false,\"projectorsFrustumOnly\":false,\"syphonOutputEnabled\":false,\"syphonOutputResolution\":\"1080p\"}",
+                "POST /v1/projector {\"action\":\"add|remove|select|look_through|aim_down|mirror|duplicate_symmetric|compatible_lenses\",\"index\":0,\"name\":\"VP 1\",\"specID\":\"optoma-zu920st\",\"position\":[x,y,z],\"target\":[tx,ty,tz],\"throwRatio\":0.7,\"lensShiftH\":0,\"lensShiftV\":0,\"rollDegrees\":0,\"intensity\":1.0,\"lightColor\":[r,g,b],\"whiteChannel\":0,\"shutters\":[l,r,t,b],\"blend\":[l,r,t,b,gamma],\"dmxUniverse\":0,\"dmxChannel\":1}",
+                "POST /v1/millumin {\"action\":\"import|cue|next|prev\",\"path\":\"/path/to/show.millumin\",\"index\":0}",
+                "POST /v1/section {\"enabled\":true,\"axis\":\"x|y|z\",\"position\":6.0,\"inverted\":false}",
+                "POST /v1/bookmark {\"action\":\"add|select|remove\",\"name\":\"FOH\",\"index\":0,\"slow\":false}",
+                "GET/POST /v1/techsheet {\"format\":\"markdown|csv\",\"path\":\"/optional/output.md\"}",
+                "POST /v1/project/save {\"path\":\"/path/to/project.sskp\"}",
                 "GET /v1/snapshot.png",
+                "GET/POST /v1/pdf {\"path\":\"/optional/output.pdf\",\"width\":1190,\"height\":842}",
+                "GET/POST /v1/profile {\"enabled\":true,\"reset\":false}",
             ],
             "oscAddresses": oscQueryParameters().map { "\($0.path) [\($0.typeTag)] — \($0.description)" },
         ]

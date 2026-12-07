@@ -618,4 +618,46 @@ final class RenderingTests: XCTestCase {
             "Side wall outside the direct projector frustum must receive indirect bounce light from the illuminated screen (noReverb=\(sideWallNoReverb.greenComponent), withReverb=\(sideWallWithReverb.greenComponent))"
         )
     }
+
+    func testSectionPlaneHeatmap16SlotsAndEnrichedVectorPDF() throws {
+        XCTAssertEqual(VideoProjectorRenderer.maxActiveProjectors, 16)
+
+        let view = ViewportView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        let scene = ViewportScene(model: SyntheticModel.cube())
+        view.present(scene)
+        view.apply(camera: scene.model.scenes[0].camera!, animated: false)
+
+        // Section plane equation: (nx, ny, nz, offset) — .zero when disabled
+        XCTAssertEqual(scene.activeClipPlane, .zero)
+        scene.sectionPlaneEnabled = true
+        scene.sectionPlaneAxis = 2 // Z
+        scene.sectionPlanePosition = 0.5
+        scene.sectionPlaneInverted = false
+        XCTAssertEqual(scene.activeClipPlane, SIMD4<Float>(0, 0, 1, 0.5))
+
+        scene.sectionPlaneInverted = true
+        XCTAssertEqual(scene.activeClipPlane, SIMD4<Float>(0, 0, -1, -0.5))
+
+        // Coverage heatmap toggle
+        scene.projectorCoverageHeatmap = true
+        XCTAssertTrue(scene.projectorCoverageHeatmap)
+
+        // Enriched Vector PDF with projector frustum & measurement segment + hidden layer
+        scene.setLayer(1, visible: false)
+        XCTAssertEqual(scene.currentLayerVisibility, [true, false])
+        scene.videoProjectors = [
+            VideoProjector(
+                name: "VP PDF",
+                specID: ProjectorSpec.optomaZU920ST.id,
+                position: SIMD3<Float>(0, -3, 2),
+                target: SIMD3<Float>(0.5, 0.5, 0.5)
+            )
+        ]
+        let pdf = try XCTUnwrap(VectorPDFExporter.renderPDF(
+            from: view,
+            measurementSegment: (start: SIMD3<Float>(0, 0, 0), end: SIMD3<Float>(1, 0, 0), label: "1.00 m")
+        ))
+        XCTAssertEqual(String(decoding: pdf.prefix(5), as: UTF8.self), "%PDF-")
+        XCTAssertGreaterThan(pdf.count, 500)
+    }
 }

@@ -1205,17 +1205,16 @@ public enum GLTFReader {
         struct QuantizedEdge: Hashable {
             var a: SIMD3<Int32>
             var b: SIMD3<Int32>
+            private static func quantize(_ p: SIMD3<Float>) -> SIMD3<Int32> {
+                let lim: Float = 2_000_000.0
+                let x = p.x.isFinite ? min(max(p.x * 1000.0, -lim), lim) : 0
+                let y = p.y.isFinite ? min(max(p.y * 1000.0, -lim), lim) : 0
+                let z = p.z.isFinite ? min(max(p.z * 1000.0, -lim), lim) : 0
+                return SIMD3<Int32>(Int32(x.rounded()), Int32(y.rounded()), Int32(z.rounded()))
+            }
             init(_ p0: SIMD3<Float>, _ p1: SIMD3<Float>) {
-                let q0 = SIMD3<Int32>(
-                    Int32((p0.x * 1000.0).rounded()),
-                    Int32((p0.y * 1000.0).rounded()),
-                    Int32((p0.z * 1000.0).rounded())
-                )
-                let q1 = SIMD3<Int32>(
-                    Int32((p1.x * 1000.0).rounded()),
-                    Int32((p1.y * 1000.0).rounded()),
-                    Int32((p1.z * 1000.0).rounded())
-                )
+                let q0 = Self.quantize(p0)
+                let q1 = Self.quantize(p1)
                 if q0.x < q1.x || (q0.x == q1.x && (q0.y < q1.y || (q0.y == q1.y && q0.z <= q1.z))) {
                     a = q0; b = q1
                 } else {

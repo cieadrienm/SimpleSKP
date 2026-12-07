@@ -43,7 +43,15 @@ let package = Package(
                 .linkedFramework("QuartzCore"),
             ]
         ),
-        .target(name: "SimpleSKPViewport", dependencies: ["SimpleSKPCore", "SimpleSKPVideoBridge"]),
+        .target(
+            name: "SimpleSKPViewport",
+            dependencies: ["SimpleSKPCore", "SimpleSKPVideoBridge"],
+            linkerSettings: [
+                .linkedFramework("IOKit"),
+                .linkedFramework("GameController"),
+                .linkedFramework("CoreHaptics"),
+            ]
+        ),
         .executableTarget(name: "SimpleSKP", dependencies: ["SimpleSKPCore", "SimpleSKPViewport", "SimpleSKPVideoBridge"]),
         .target(name: "SimpleSKPMCPCore"),
         .executableTarget(name: "simpleskp-mcp", dependencies: ["SimpleSKPMCPCore"]),

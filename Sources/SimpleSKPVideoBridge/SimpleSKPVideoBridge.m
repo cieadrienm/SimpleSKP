@@ -187,6 +187,20 @@ typedef struct SSKPSyphonRuntime {
 
 static const void *kSSKPSyphonWrapperAssocKey = &kSSKPSyphonWrapperAssocKey;
 
+/// Thread-safe zeroing weak box for objc_setAssociatedObject (replaces unsafe OBJC_ASSOCIATION_ASSIGN across threads).
+@interface SSKPWeakTargetBox : NSObject
+@property (atomic, weak, nullable) id target;
++ (instancetype)boxWithTarget:(nullable id)target;
+@end
+
+@implementation SSKPWeakTargetBox
++ (instancetype)boxWithTarget:(nullable id)target {
+    SSKPWeakTargetBox *b = [[SSKPWeakTargetBox alloc] init];
+    b.target = target;
+    return b;
+}
+@end
+
 @interface SSKPVideoSyphonClient ()
 - (void)_handleSurfaceInvalidated;
 @end
@@ -195,7 +209,8 @@ static void SSKPSyphonMetalClient_invalidateFrame(id self, SEL _cmd) {
     Class superCls = class_getSuperclass(object_getClass(self));
     struct objc_super sup = { .receiver = self, .super_class = superCls };
     ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, _cmd);
-    SSKPVideoSyphonClient *wrapper = objc_getAssociatedObject(self, kSSKPSyphonWrapperAssocKey);
+    SSKPWeakTargetBox *box = objc_getAssociatedObject(self, kSSKPSyphonWrapperAssocKey);
+    SSKPVideoSyphonClient *wrapper = box.target;
     [wrapper _handleSurfaceInvalidated];
 }
 
@@ -204,6 +219,10 @@ static SSKPSyphonRuntime *SSKPVideoGetSyphonRuntime(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+        const char *envSyphon = getenv("SIMPLESKP_SYPHON_FRAMEWORK");
+        if (envSyphon != NULL && envSyphon[0] != '\0') {
+            [candidates addObject:[NSString stringWithUTF8String:envSyphon]];
+        }
         NSString *bundleFrameworks = [NSBundle mainBundle].privateFrameworksPath;
         if (bundleFrameworks.length > 0) {
             [candidates addObject:[bundleFrameworks stringByAppendingPathComponent:@"Syphon.framework"]];
@@ -213,7 +232,6 @@ static SSKPSyphonRuntime *SSKPVideoGetSyphonRuntime(void) {
             NSString *rel = [[execDir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Frameworks/Syphon.framework"];
             [candidates addObject:rel];
         }
-        [candidates addObject:@"/Users/adrien/Programmation/emotion/lib/Syphon/build/Release/Syphon.framework"];
         [candidates addObject:@"/Library/Frameworks/Syphon.framework"];
 
         void *dylibHandle = NULL;
@@ -406,6 +424,13 @@ vertex SyphonBlitOut sskp_syphonOutVS(constant uint2 &flags [[buffer(0)]], uint 
     return out;\n\
 }\n\
 inline float3 sskp_linearToSRGB(float3 c) {\n\
+    c = max(c, 0.0);\n\
+    // Soft filmic shoulder for HDR/EDR values > 1.0 before sRGB encoding (prevents hard-clipping highlights).\n\
+    float peak = max(c.r, max(c.g, c.b));\n\
+    if (peak > 1.0) {\n\
+        float mapped = 1.0 - exp(-peak);\n\
+        c *= (mapped / peak);\n\
+    }\n\
     c = clamp(c, 0.0, 1.0);\n\
     float3 lo = c * 12.92;\n\
     float3 hi = 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055;\n\
@@ -724,7 +749,10 @@ fragment float4 sskp_syphonOutFS(SyphonBlitOut in [[stage_in]], texture2d<float,
     os_unfair_lock_unlock(&_lock);
 
     if (prevLayer && prevLayer != layer) {
-        objc_setAssociatedObject(prevLayer, kSSKPLayerSyphonServerAssocKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(prevLayer, kSSKPLayerSyphonServerAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if ([prevLayer isKindOfClass:[CAMetalLayer class]]) {
+            ((CAMetalLayer *)prevLayer).framebufferOnly = YES;
+        }
     }
     if (!layer || ![layer isKindOfClass:[CAMetalLayer class]]) {
         return;
@@ -732,7 +760,7 @@ fragment float4 sskp_syphonOutFS(SyphonBlitOut in [[stage_in]], texture2d<float,
 
     CAMetalLayer *metalLayer = (CAMetalLayer *)layer;
     metalLayer.framebufferOnly = NO;
-    objc_setAssociatedObject(metalLayer, kSSKPLayerSyphonServerAssocKey, self, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(metalLayer, kSSKPLayerSyphonServerAssocKey, [SSKPWeakTargetBox boxWithTarget:self], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     Class cls = object_getClass(metalLayer);
     @synchronized (cls) {
@@ -744,7 +772,8 @@ fragment float4 sskp_syphonOutFS(SyphonBlitOut in [[stage_in]], texture2d<float,
                 id<CAMetalDrawable> (^block)(id) = ^id<CAMetalDrawable>(id slf) {
                     id<CAMetalDrawable> drawable = ((id<CAMetalDrawable> (*)(id, SEL))origImp)(slf, nextSel);
                     if (drawable) {
-                        SSKPVideoSyphonServer *srv = objc_getAssociatedObject(slf, kSSKPLayerSyphonServerAssocKey);
+                        SSKPWeakTargetBox *box = objc_getAssociatedObject(slf, kSSKPLayerSyphonServerAssocKey);
+                        SSKPVideoSyphonServer *srv = box.target;
                         if (srv) {
                             [srv _didAcquireDrawableTexture:drawable.texture];
                         }
@@ -840,7 +869,10 @@ fragment float4 sskp_syphonOutFS(SyphonBlitOut in [[stage_in]], texture2d<float,
     }
     os_unfair_lock_unlock(&_lock);
     if (layerToDetach) {
-        objc_setAssociatedObject(layerToDetach, kSSKPLayerSyphonServerAssocKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(layerToDetach, kSSKPLayerSyphonServerAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if ([layerToDetach isKindOfClass:[CAMetalLayer class]]) {
+            ((CAMetalLayer *)layerToDetach).framebufferOnly = YES;
+        }
     }
     if (srvToStop) {
         SEL stopSel = sel_registerName("stop");
@@ -903,7 +935,7 @@ fragment float4 sskp_syphonOutFS(SyphonBlitOut in [[stage_in]], texture2d<float,
         if (!instance) {
             return nil;
         }
-        objc_setAssociatedObject(instance, kSSKPSyphonWrapperAssocKey, self, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(instance, kSSKPSyphonWrapperAssocKey, [SSKPWeakTargetBox boxWithTarget:self], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         _syphonClient = instance;
     }
     return self;
@@ -1012,7 +1044,7 @@ fragment float4 sskp_syphonOutFS(SyphonBlitOut in [[stage_in]], texture2d<float,
     os_unfair_lock_unlock(&_lock);
 
     if (clientToStop) {
-        objc_setAssociatedObject(clientToStop, kSSKPSyphonWrapperAssocKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(clientToStop, kSSKPSyphonWrapperAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         SEL stopSel = sel_registerName("stop");
         ((void (*)(id, SEL))objc_msgSend)(clientToStop, stopSel);
     }
@@ -1223,6 +1255,13 @@ static SSKPNDIFunctions *SSKPVideoGetNDI(void) {
             }
         }
     }
+    os_unfair_lock_lock(&_lock);
+    NDIlib_find_instance_t finderToDestroy = _finder;
+    _finder = NULL;
+    os_unfair_lock_unlock(&_lock);
+    if (finderToDestroy) {
+        SSKPVideoGetNDI()->find_destroy(finderToDestroy);
+    }
 }
 
 - (void)stop {
@@ -1232,19 +1271,8 @@ static SSKPNDIFunctions *SSKPVideoGetNDI(void) {
         return;
     }
     _stopped = YES;
-    NDIlib_find_instance_t finder = _finder;
-    _finder = NULL;
     os_unfair_lock_unlock(&_lock);
-
-    if (_thread && ![_thread isFinished]) {
-        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:1.35];
-        while (![_thread isFinished] && [limit timeIntervalSinceNow] > 0) {
-            [NSThread sleepForTimeInterval:0.02];
-        }
-    }
-    if (finder) {
-        SSKPVideoGetNDI()->find_destroy(finder);
-    }
+    // Let _pollLoop exit cleanly and destroy _finder on its own thread (no main-thread stall or UAF).
 }
 
 @end
@@ -1396,6 +1424,17 @@ static SSKPNDIFunctions *SSKPVideoGetNDI(void) {
             }
         }
     }
+    os_unfair_lock_lock(&_lock);
+    NDIlib_recv_instance_t recvToDestroy = _receiver;
+    _receiver = NULL;
+    _latestTexture = nil;
+    for (int i = 0; i < 3; i++) {
+        _textureRing[i] = nil;
+    }
+    os_unfair_lock_unlock(&_lock);
+    if (recvToDestroy) {
+        ndi->recv_destroy(recvToDestroy);
+    }
 }
 
 - (void)stop {
@@ -1406,23 +1445,9 @@ static SSKPNDIFunctions *SSKPVideoGetNDI(void) {
     }
     _stopped = YES;
     _connected = NO;
-    NDIlib_recv_instance_t recv = _receiver;
-    _receiver = NULL;
     _latestTexture = nil;
     os_unfair_lock_unlock(&_lock);
-
-    if (_captureThread && ![_captureThread isFinished]) {
-        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:0.25];
-        while (![_captureThread isFinished] && [limit timeIntervalSinceNow] > 0) {
-            [NSThread sleepForTimeInterval:0.01];
-        }
-    }
-    for (int i = 0; i < 3; i++) {
-        _textureRing[i] = nil;
-    }
-    if (recv) {
-        SSKPVideoGetNDI()->recv_destroy(recv);
-    }
+    // Let _captureLoop exit cleanly and destroy _receiver / release _textureRing on its own thread (no main-thread stall or UAF).
 }
 
 @end

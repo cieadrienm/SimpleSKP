@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # The version shown by the Finder, About and the status bar: bump it here, and only here (CHANGELOG.md says
 # what changed; a release is tagged vX.Y.Z). The build number counts commits.
-VERSION="1.5.0"
+VERSION="1.6.0"
 BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 CONFIG="${1:-release}"
 
@@ -33,6 +33,9 @@ cp "$BIN/simpleskp-mcp" "$APP/Contents/MacOS/simpleskp-mcp"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # Stamped in the bundle's copy only: Resources/Info.plist keeps the placeholders
 sed -i '' -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD/" "$APP/Contents/Info.plist"
+BUILD_DATE="$(date '+%Y-%m-%d %H:%M')"
+/usr/libexec/PlistBuddy -c "Delete :CFBundleBuildDate" "$APP/Contents/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :CFBundleBuildDate string $BUILD_DATE" "$APP/Contents/Info.plist"
 if grep -q '@VERSION@\|@BUILD@' "$APP/Contents/Info.plist"; then
     echo "error: the version was not stamped into the app's Info.plist" >&2
     exit 1
@@ -75,9 +78,10 @@ done
 echo "SketchUp SDK: $SDK" >&2
 
 # Optional Syphon.framework & libndi.dylib (for live video projector streams)
-SYPHON_SRC="/Users/adrien/Programmation/emotion/lib/Syphon/build/Release/Syphon.framework"
-[ -d "$SYPHON_SRC" ] || SYPHON_SRC="/Library/Frameworks/Syphon.framework"
-if [ -d "$SYPHON_SRC" ]; then
+SYPHON_SRC="${SYPHON_FRAMEWORK:-}"
+[ -n "$SYPHON_SRC" ] || [ ! -d "/Library/Frameworks/Syphon.framework" ] || SYPHON_SRC="/Library/Frameworks/Syphon.framework"
+[ -n "$SYPHON_SRC" ] || [ ! -d "$HOME/Programmation/emotion/lib/Syphon/build/Release/Syphon.framework" ] || SYPHON_SRC="$HOME/Programmation/emotion/lib/Syphon/build/Release/Syphon.framework"
+if [ -n "$SYPHON_SRC" ] && [ -d "$SYPHON_SRC" ]; then
     ditto "$SYPHON_SRC" "$APP/Contents/Frameworks/Syphon.framework"
     rm -rf "$APP/Contents/Frameworks/Syphon.framework/Headers" "$APP/Contents/Frameworks/Syphon.framework/Versions/A/Headers"
     echo "Syphon.framework: $SYPHON_SRC" >&2
@@ -90,62 +94,73 @@ if [ -f "$NDI_SRC" ]; then
     echo "libndi.dylib: $NDI_SRC" >&2
 fi
 
-# Signing. A real identity keeps the app's identity stable across rebuilds.
+# Signing. Resolve SHA-1 hashes to avoid codesign 'ambiguous' errors when multiple certificates exist (G121).
 IS_DEV_ID=0
 if [ -z "${SIGN_IDENTITY:-}" ]; then
     IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-    DEV_ID_HASH="$(echo "$IDENTITIES" | awk '/"Developer ID Application:/ {print $2; exit}')"
+    DEV_ID_HASH="$(echo "$IDENTITIES" | grep '"Developer ID Application: Adrien Mondot (KJ2CG4YTE4)"' | head -1 | awk '{print $2}')"
+    [ -n "$DEV_ID_HASH" ] || DEV_ID_HASH="$(echo "$IDENTITIES" | grep '"Developer ID Application: ' | tail -1 | awk '{print $2}')"
     if [ -n "$DEV_ID_HASH" ]; then
         SIGN_IDENTITY="$DEV_ID_HASH"
         IS_DEV_ID=1
     else
-        SIGN_IDENTITY="$(echo "$IDENTITIES" | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)"
-        [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY="-"
+        DEV_HASH="$(echo "$IDENTITIES" | grep '"Apple Development: ' | head -1 | awk '{print $2}')"
+        SIGN_IDENTITY="${DEV_HASH:--}"
     fi
 elif [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
     IS_DEV_ID=1
 fi
-# Developer ID: hardened runtime + secure timestamp (notarization). The embedded framework is re-signed with the
-# app's identity, so library validation passes; the entitlement that turns it off (D10) is kept anyway, harmless.
+# Developer ID: hardened runtime + secure timestamp (notarization). Pass --entitlements only to executables, never to dylibs/frameworks.
 if [ "$IS_DEV_ID" = "1" ]; then
-    SIGN_FLAGS=(--timestamp --options runtime --entitlements Resources/SimpleSKP.entitlements)
+    LIB_SIGN_FLAGS=(--timestamp --options runtime)
+    BIN_SIGN_FLAGS=(--timestamp --options runtime --entitlements Resources/SimpleSKP.entitlements)
 else
-    SIGN_FLAGS=(--timestamp=none)
+    LIB_SIGN_FLAGS=(--timestamp=none)
+    BIN_SIGN_FLAGS=(--timestamp=none)
 fi
 # Inside out: the framework's dylibs, the frameworks, the MCP binary, then the app.
 sign_all() {
+    local sign_id="$1"
     for LIB in "$FW"/Versions/A/Libraries/*.dylib "$FW"; do
-        codesign --force "$@" "$LIB" || return 1
+        codesign --force "${LIB_SIGN_FLAGS[@]}" --sign "$sign_id" "$LIB" || return 1
     done
     if [ -d "$APP/Contents/Frameworks/Syphon.framework" ]; then
-        codesign --force "$@" "$APP/Contents/Frameworks/Syphon.framework" || return 1
+        if [ -d "$APP/Contents/Frameworks/Syphon.framework/Versions/A" ]; then
+            codesign --force "${LIB_SIGN_FLAGS[@]}" --sign "$sign_id" "$APP/Contents/Frameworks/Syphon.framework/Versions/A" || return 1
+        fi
+        codesign --force "${LIB_SIGN_FLAGS[@]}" --sign "$sign_id" "$APP/Contents/Frameworks/Syphon.framework" || return 1
     fi
     if [ -f "$APP/Contents/Frameworks/libndi.dylib" ]; then
-        codesign --force "$@" "$APP/Contents/Frameworks/libndi.dylib" || return 1
+        codesign --force "${LIB_SIGN_FLAGS[@]}" --sign "$sign_id" "$APP/Contents/Frameworks/libndi.dylib" || return 1
     fi
     for BIN_ITEM in "$APP/Contents/MacOS/simpleskp-mcp" "$APP"; do
-        codesign --force "$@" "$BIN_ITEM" || return 1
+        codesign --force "${BIN_SIGN_FLAGS[@]}" --sign "$sign_id" "$BIN_ITEM" || return 1
     done
 }
-if ! sign_all "${SIGN_FLAGS[@]}" --sign "$SIGN_IDENTITY" 2>build/codesign.log; then
+if ! sign_all "$SIGN_IDENTITY" 2>build/codesign.log; then
     echo "warning: signing with '$SIGN_IDENTITY' failed ($(tail -1 build/codesign.log)); signing ad hoc instead" >&2
     SIGN_IDENTITY="-"
-    sign_all --sign -
+    IS_DEV_ID=0
+    LIB_SIGN_FLAGS=(--timestamp=none)
+    BIN_SIGN_FLAGS=(--timestamp=none)
+    sign_all "-"
 fi
 codesign --verify --deep --strict "$APP"
 echo "signed: $SIGN_IDENTITY" >&2
 echo "app size: $(du -sh "$APP" | awk '{print $1}')" >&2
 
-if [ "${NOTARIZE:-0}" = "1" ]; then
-    case "$SIGN_IDENTITY" in
-        "Developer ID Application:"*) ;;
-        *) echo "error: NOTARIZE=1 needs a Developer ID Application certificate" >&2; exit 1 ;;
-    esac
-    ditto -c -k --keepParent "$APP" "$APP.notarize.zip"
-    xcrun notarytool submit "$APP.notarize.zip" --keychain-profile "${NOTARY_PROFILE:-notary}" --wait
-    rm -f "$APP.notarize.zip"
-    xcrun stapler staple "$APP"
-    echo "notarized and stapled" >&2
+# NOTARIZE defaults to 1 on release builds signed with Developer ID Application (pass NOTARIZE=0 to skip)
+if [ "${NOTARIZE:-$([ "$CONFIG" = release ] && echo 1 || echo 0)}" = "1" ]; then
+    if [ "$IS_DEV_ID" = "1" ]; then
+        ditto -c -k --keepParent "$APP" "$APP.notarize.zip"
+        xcrun notarytool submit "$APP.notarize.zip" --keychain-profile "${NOTARY_PROFILE:-notary}" --wait
+        rm -f "$APP.notarize.zip"
+        xcrun stapler staple "$APP"
+        echo "notarized and stapled" >&2
+    elif [ "${NOTARIZE:-}" = "1" ]; then
+        echo "error: NOTARIZE=1 needs a Developer ID Application certificate" >&2
+        exit 1
+    fi
 fi
 
 INSTALL_DIR="${INSTALL_DIR:-/Applications}"

@@ -38,15 +38,24 @@ Ce skill fournit l'expertise complète pour manipuler **SimpleSKP**, le visualis
 - **Système de coordonnées** :
   - Unités : **Mètres**, convention scénographique **$Z$ vertical** (haut).
   - Le plan $(X, Y)$ correspond au sol de scène ($+X$ cour / droite, $-X$ jardin / gauche, $+Y$ lointain, $-Y$ face).
-- **Navigation & Caméra unique (`CameraRig`)** :
-  - Caméra à inertie fluide (ProMotion 60–120 Hz à la demande).
+- **Navigation & Caméra unique $C^2$ (`CameraRig` + `SpaceMouseController`)** :
+  - Caméra à continuité mathématique $C^2$ (interpolation quintique d'Hermite `QuinticHermiteScalar`, `C2PointerChannel` d'ordre 3 et `C2VelocityServo` d'ordre 2, ProMotion 60–120 Hz uniquement pendant le mouvement, `0 %` CPU/GPU au repos).
+  - **Souris 3D 3Dconnexion SpaceNavigator / SpaceMouse native sans pilote** (`IOHIDManager` + neutralisation complète du pilote système `DriverKit-GriffinPowerMate`) :
+    - Mode par défaut **Orbite autour de la cible (`ORB`)** : gauche/droite = azimut autour de `target`, tirer/appuyer = élévation $+Z$ avec coussin zénith/nadir (panoramique XY sur plan CAD 2D), pousser/tirer **ou** tourner la molette = zoom radial logarithmique $C^2$ (`orthographicScale` en projection parallèle), inclinaison/roulis ignorés.
+    - Mode **Survol libre 6 axes (`6D`)** : bascule momentanée avec `⌥ Option` ou permanente via le badge `ORB` / `6D` de la barre supérieure, `Présentation › Mode SpaceMouse` ou `Réglages`. `⇧` accélère (`×3,4`), bouton gauche = `Z` (réinitialiser), bouton droit = `⇧Z` (zoom étendu).
+  - **Manette PS4 DualShock 4 / PS5 DualSense native macOS (`GameController.framework` + `CoreHaptics`, standard Drone DJI Mini 4 Pro Mode 2 `dualshock-3d`, Bluetooth & USB, `0 %` CPU au repos)** :
+    - **3 couches avec retour barre LED RGB** (et option *Régie Noire LED éteinte* + *Pilotage en arrière-plan* pendant Millumin / OSCScore) :
+      1. **`PS4·ORB` — Orbite Spotlight / POI (LED Ambre — défaut)** : `Stick D` = orbite azimutale (`X`) + approche/recul logarithmique $C^2$ (`Y`) ; `Stick G` = altitude/élévation verticale (`Y`) + décentrement latéral fin de la cible (`X`) (ou panoramique XY sur plan CAD 2D) ; `L2/R2` = hauteur verticale `Z` de la cible (`L2` descend, `R2` monte) ; `Croix ↑/↓` = focale optique 24×36 continue ; `Croix ←/→` = projecteur précédent/suivant ; `L1/R1` = scène SketchUp ou colonne Millumin précédente/suivante ; `✕` = `Z`, `○` = `⇧Z`, `□` = style de rendu, `△` = frustums 3D.
+      2. **`PS4·6D` — Vol Drone DJI Mode 2 (LED Cyan — clic `R3`)** : `Stick G` = Gaz/Altitude verticale `+Z` (`Y`) + Lacet/Cap (`X`, horizon verrouillé) ; `Stick D` = Avancer/Reculer à plat dans le plan horizontal `X/Y` indépendant de la nacelle (`Y`) + Glisser Gauche/Droite (`X`) ; `L2/R2` = Molette Nacelle (`Gimbal Pitch` : `L2` plongée bas, `R2` relève haut) ; `L3` = 3 allures DJI (*Cine* `×0,32`, *Normal* `×1,0`, *Sport* `×3,2`).
+      3. **`PS4·SCÈNE` (LED Violette — `Share` court `< 260 ms` verrouillé ou `Share` maintenu `≥ 260 ms` momentané)** : caméra figée à 100 % ; Stick G + `L2/R2` = déplacement groupé `X/Y/Z` (`position` + `target`) des VP/Lumières sélectionnés ; Stick D = `lensShiftH/V` (ou `Pan/Tilt` pour une lumière de scène) ; `✕` = douche verticale `90°`, `□` = allumer/éteindre la sélection, `△` = miroir scénique `X = 0`, `○` = « Vue depuis le VP » (`lookThroughSelectedProjector`).
+    - **Pavé tactile capacitif & Gyroscope `PS` (transversaux aux 3 couches)** : 1 doigt = pointage fin `Pan/Tilt` du projecteur actif (ou micro-orbite caméra sans VP) ; 2 doigts verticaux = gradateur Master `intensity` (ou exposition caméra sans VP) ; clic pavé = coupe-flux (Mute/Restore) du VP actif ; maintien `PS` = embrayage gyroscopique fin (`GCMotion` désactivé au repos) ; `Options` = carte d'aide HUD manette.
   - Vues standard : `'top'` (plan de sol / grill), `'front'` (vue face salle), `'left'` / `'right'`, `'iso'`.
-  - Cadrage rapide : `Z` (réinitialiser), `⇧Z` ou `F` (cadrer tout le modèle).
+  - Cadrage rapide : `Z` (réinitialiser), `⇧Z` (cadrer tout le modèle).
   - Contrôle optique : FOV vertical (10°…120°), focale équivalente 24×36 (5…135 mm), exposition HDR (EV −3…+3).
 
 ---
 
-## 2. Moteur Optique de Vidéoprojection (`VideoProjector`)
+## 3. Moteur Optique de Vidéoprojection (`VideoProjector`)
 
 SimpleSKP intègre un modèle optique physique précis permettant de simuler l'implantation de vidéoprojecteurs réels sur la scénographie.
 
@@ -71,22 +80,28 @@ SimpleSKP intègre un modèle optique physique précis permettant de simuler l'i
 
 ### B. Catalogue des Modèles Intégrés (`ProjectorCatalog`)
 
-SimpleSKP intègre les spécifications exactes des projecteurs professionnels utilisés par la compagnie (notamment la gamme laser DuraCore Optoma) :
+SimpleSKP intègre les spécifications exactes des projecteurs professionnels et fortes puissances utilisés par la compagnie :
 
-1. **Optoma ZU920ST (`optoma-zu920st`)** *(Modèle de référence cie Adrien M)* :
+1. **Epson EB-L1755U** *(Laser 3LCD WUXGA avec amélioration 4K, 15 000 lumens, châssis $58.6 \times 49.2 \times 21.1\text{ cm}$)* :
+   - **Optique ELPLU03S (`epson-eb-l1755u-elplu03s`)** : Focale courte motorisée **0.48 – 0.57:1** (zoom 1.2x), Lens Shift motorisé $H \pm 10\%$, $V \pm 24\%$, 15 000 lm. Version actuelle compatible jusqu'à 20k lm.
+   - **Optique ELPLU03 (`epson-eb-l1755u-elplu03`)** : Focale courte motorisée **0.48 – 0.57:1** (zoom 1.2x), Lens Shift motorisé $H \pm 10\%$, $V \pm 24\%$, 15 000 lm. Version d'origine (EOL).
+2. **Panasonic PT-RQ32K** *(3-Chip DLP SOLID SHINE 4K+, $2560 \times 1600$, 32 000 lumens)* :
+   - Avec **ET-D3LEW50 (`panasonic-pt-rq32k-et-d3lew50`)** : Focale fixe grand-angle **0.70:1**, $H \pm 15\%$, $V \pm 30\%$.
+   - Avec **ET-D75LE30 (`panasonic-pt-rq32k-et-d75le30`)** : Zoom standard longue portée **2.40 – 4.70:1**, $H \pm 20\%$, $V \pm 55\%$ (Régie N4 La Seine Musicale).
+3. **Optoma ZU920ST (`optoma-zu920st`)** *(Modèle de référence cie Adrien M)* :
    - WUXGA ($1920 \times 1200$, ratio 16:10), **9 800 lumens ANSI**.
    - Focale courte : **Throw Ratio 0.65 – 0.75:1** (zoom optique).
-   - Lens Shift motorisé exceptionnel : **$H \pm 25\%$**, **$V \pm 55\%$**.
+   - Lens Shift motorisé : **$H \pm 25\%$**, **$V \pm 55\%$**.
    - Dimensions châssis : $48.6 \times 43.3 \times 17.6\text{ cm}$.
-2. **Optoma ZU920T (`optoma-zu920t`)** :
+4. **Optoma ZU920T (`optoma-zu920t`)** :
    - Focale standard : **Throw Ratio 1.25 – 2.00:1**, $H \pm 25\%$, $V \pm 55\%$, 9 800 lm.
-3. **Optoma ZU725TST (`optoma-zu725tst`)** :
+5. **Optoma ZU725TST (`optoma-zu725tst`)** :
    - Focale courte : **0.65 – 0.75:1**, $H \pm 25\%$, $V \pm 55\%$, 7 500 lm.
-4. **Optoma ZU606TSTE (`optoma-zu606tste`)** :
+6. **Optoma ZU606TSTE (`optoma-zu606tste`)** :
    - Focale fixe courte : **0.79:1**, offset vertical natif $V \pm 60\%$, 6 300 lm.
-5. **Optoma ZH450ST (`optoma-zh450st`)** :
+7. **Optoma ZH450ST (`optoma-zh450st`)** :
    - Ultra-compact Full HD 1080p ($1920 \times 1080$, 16:9), focale fixe **0.496:1**, offset $V \pm 66\%$, 4 200 lm.
-6. **Optoma ZH406ST (`optoma-zh406st`)** :
+8. **Optoma ZH406ST (`optoma-zh406st`)** :
    - Full HD 1080p, focale fixe **0.50:1**, offset $V \pm 65\%$, 4 200 lm.
 
 ---
@@ -119,18 +134,19 @@ SimpleSKP intègre les spécifications exactes des projecteurs professionnels ut
 8. **Atténuation d'optique et vignettage ($\eta_{\text{lentille}}$)** :
    - Les objectifs zoom subissent une perte d'ouverture relative en fond de focale ($\approx 12\%$ de perte de flux au téléobjectif max par rapport au grand angle).
    - Vignettage périphérique modélisé dans le shader Metal ($\approx 85\%$ d'uniformité ANSI du centre vers les 4 coins).
-9. **Simulation photométrique réaliste 3D dans le shader Metal** :
-   - Mode activable à volonté (*Rendu 3D photométrique réaliste*, toggle dans l'inspecteur VP et route `/rendering/photometric_simulation`).
+9. **Simulation photométrique réaliste 3D, Soft-Edge & Carte de recouvrement** :
+   - Mode activable à volonté (*Rendu 3D photométrique réaliste*, toggle dans l'inspecteur VP et route `/simpleskp/projectors/photometric`).
    - Règle la luminosité projetée dans la scène 3D pour refléter exactement les puissances comparées (ex: 4 200 lm vs 9 800 lm vs 32 000 lm) et l'assombrissement réaliste lorsque le projecteur est reculé.
    - Étalonnage de référence sélectionnable : `150 lx` (théâtre / pénombre), `250 lx` (standard plateau), `400 lx` (salle semi-éclairée), `600 lx` (forte ambiance).
+   - **Définition surfacique (`mm/px` & `px/m`)**, **Soft-Edge Blending** (`blendLeft/Right/Top/Bottom`, `blendGamma`), **carte de recouvrement multi-VP (`0 / 1 / 2+`)** (`/simpleskp/projectors/heatmap`), **plans de coupe (`X/Y/Z`)** sur maillages et 3DGS, et **projection directe sur les 3D Gaussian Splats**.
 
 ---
 
-## 3. Workflows de Placement & d'Ajustement
+## 4. Workflows de Placement & d'Ajustement
 
 ### A. Inspecteur Dédié & Multi-Sélection (Règle SimpleFamily G53bis)
 - **Inspecteur latéral docké (`⌥⌘I`)** :
-  L'interface de réglage des vidéoprojecteurs est désormais intégrée dans un panneau inspecteur latéral dédié (largeur ~328 pt) à droite de la fenêtre, sans jamais masquer le viewport 3D ni flotter par-dessus les frustums optiques.
+  L'interface de réglage des vidéoprojecteurs est désormais intégrée dans un panneau inspecteur latéral dédié (largeur ~356 pt) à droite de la fenêtre, sans jamais masquer le viewport 3D ni flotter par-dessus les frustums optiques.
   - Raccourci clavier : `⌥⌘I` (Présentation › Inspecteur vidéoprojecteur).
   - Bouton TopBar : icône `sidebar.right` ("Inspecteur VP").
 - **Multi-sélection de projecteurs** :
@@ -184,9 +200,9 @@ SimpleSKP intègre les spécifications exactes des projecteurs professionnels ut
   - Déceler les zones d'ombres derrière un élément de décor.
   - Valider le cadrage d'un tulle ou d'un cyclo depuis le point de montage réel.
 
-### G. Séparation Stricte UI « Vidéoprojecteurs » vs « Lumières » & Rendu GPU 12 Slots Analytique RGB/RGBW
-- **Rendu GPU unifié en coulisses (`VideoProjectorRenderer`, 12 slots simultanés en atlas $4 \times 4$ + texture de paramètres `sskp_projData` $32 \times 16$ `.rgba32Float`)** :
-  - Les vidéoprojecteurs (`isStageLight == false`) et les lumières de scène (`isStageLight == true`) partagent la même technique de coordonnées de texture projectives, shadow-maps PCF $512 \times 512$ et rebond indirect (réverbération 4-quadrants) dans le shader Metal, jusqu'à **12 projecteurs/lumières simultanés**.
+### G. Séparation Stricte UI « Vidéoprojecteurs » vs « Lumières » & Rendu GPU 16 Slots Analytique RGB/RGBW
+- **Rendu GPU unifié en coulisses (`VideoProjectorRenderer`, 16 slots simultanés en atlas $4 \times 4$ + texture de paramètres `sskp_projData` $32 \times 16$ `.rgba32Float`)** :
+  - Les vidéoprojecteurs (`isStageLight == false`) et les lumières de scène (`isStageLight == true`) partagent la même technique de coordonnées de texture projectives, shadow-maps PCF $512 \times 512$, *Soft-Edge Blending*, carte de recouvrement multi-VP et rebond indirect GPU asynchrone dans le shader Metal, jusqu'à **16 projecteurs/lumières simultanés** (y compris projetés sur les **3D Gaussian Splats**).
   - **Zéro rastérisation CPU pour les lumières de scène (`isStageLight`)** : la forme optique du faisceau (découpe circulaire nette/floue `profileSpot` ou faisceau Wash cosinus `washPanel`), les 4 couteaux/volets (`shutterLeft/Right/Top/Bottom`), le focus (`edgeSoftness`) et le mélange colorimétrique **RGB / RGBW** (`effectiveBeamRGB` combinant les diodes `R`, `G`, `B` et la diode `W` dédiée `whiteChannel` à $4000\text{K}$) sont évalués **100 % analytiquement dans le fragment shader Metal** via les texels `18..20` de `sskp_projData` (`0` dessin `CGContext`, `0` upload de texture $640 \times 400$ lors des variations de couleur, couteaux, focus ou Art-Net à $60\text{–}120\text{ Hz}$).
   - **Mélange additif linéaire & roll-off filmique préservant la teinte** : toutes les projections (vidéo Syphon/NDI/mires + faisceaux lumineux RGB/RGBW + rebonds indirects) s'additionnent en espace linéaire (`sskp_totalProj += ... * _surface.diffuse.rgb`) avec une compression douce des hautes lumières (`sskp_peak > 1.15`) qui évite la saturation brutale des canaux lors de la superposition de plusieurs projecteurs.
 - **Interface utilisateur strictement distincte (TopBar, Sidebar gauche & Inspecteur droit)** :
@@ -231,21 +247,41 @@ SimpleSKP intègre les spécifications exactes des projecteurs professionnels ut
 
 ---
 
-## 4. Outils MCP & API HTTP pour SimpleSKP
+## 5. Outils MCP & API HTTP pour SimpleSKP (12 outils MCP)
 
-Le serveur MCP `simpleskp-mcp` et l'API HTTP locale (`http://127.0.0.1:17950/v1`) exposent l'état et le contrôle :
+Le serveur MCP `simpleskp-mcp` et l'API HTTP locale (`http://127.0.0.1:17950/v1`) exposent l'état et le contrôle complets :
 
-| Commande / Endpoint | Rôle |
+| Commande MCP / Endpoint HTTP | Rôle |
 |---|---|
-| `simpleskp_state` (`GET /v1/state`) | État global : fichier .skp/.sskp ouvert, dimensions du modèle, caméras, calques, scènes, ports. |
-| `simpleskp_camera` (`POST /v1/camera`) | Cadrer la caméra (`standardView: "top"\|"front"\|"iso"`, `position`, `target`, `fov`). |
-| `simpleskp_scene` (`POST /v1/scene`) | Activer un onglet de scène de la maquette (ex: « Implantation Écran »). |
-| `simpleskp_layers` (`POST /v1/layers`) | Masquer/afficher des calques (ex: isoler les praticables ou la charpente). |
-| `simpleskp_snapshot` (`GET /v1/snapshot.png`) | Capture PNG haute définition du viewport 3D pour **vérifier visuellement la projection**. |
+| `simpleskp_state` (`GET /v1/state`) | État global : fichier ouvert, dimensions, caméra, signets, plan de coupe, calques, scènes, conduite Millumin et projecteurs/lumières (`surfaceDistance`, `pixelPitchMM`, `pixelsPerMeter`, soft-edge, DMX). |
+| `simpleskp_help` (`GET /v1/help`) | Liste complète des routes HTTP, OSC et OSCQuery actives. |
+| `simpleskp_open` (`POST /v1/open`) | Ouvrir un fichier `.skp`, `.dwg`, `.dxf`, `.glb`, `.gltf`, `.fbx`, `.dae`, `.obj`, `.ply`, `.splat`, `.spz`, `.sskp`. |
+| `simpleskp_camera` (`POST /v1/camera`) | Cadrer la caméra (`standardView`, `position`, `target`, `yaw`/`pitch`, `fov`, `focal`, `exposure`, `eyeHeight`, `reset`, `zoomExtents`, `perspective`). |
+| `simpleskp_scene` (`POST /v1/scene`) | Activer une scène SketchUp (`index`, `name`, `next`, `previous`, `slow: true`). |
+| `simpleskp_layers` (`POST /v1/layers`) | Afficher/masquer/isoler (`solo`) des calques. |
+| `simpleskp_rendering` (`POST /v1/rendering`) | Style, arêtes, ombres, qualité d'ombres, SSAO, soleil/ponctuel, grille, fond, simulation photométrique, `coverageHeatmap`, `syphonOutput`. |
+| `simpleskp_projector` (`POST /v1/projector`) | Contrôle complet VP & Lumières (`add`, `remove`, `select`, `look_through`, `aim_down`, `mirror`, `duplicate_symmetric`, `compatible_lenses`, `position`, `target`, `throwRatio`, `lensShiftH/V`, `blendLeft/Right/Top/Bottom/Gamma`, `pattern`, `rgb`/`whiteChannel`, `beamAngleDegrees`, volets, DMX). |
+| `simpleskp_millumin` (`POST /v1/millumin`) | Importer un fichier `.millumin` (`importPath`) ou rappeler une colonne de conduite (`cueIndex`, `next`, `previous`). |
+| `simpleskp_section` (`POST /v1/section`) | Activer/régler le plan de coupe interactif (`enabled`, `axis: "x"\|"y"\|"z"`, `position`, `inverted`). |
+| `simpleskp_techsheet` (`GET /v1/techsheet`) | Exporter la fiche technique tournée de tous les VP et lumières en Markdown (`format=markdown`) ou CSV (`format=csv`). |
+| `simpleskp_snapshot` (`GET /v1/snapshot.png` / `POST /v1/pdf`) | Capture PNG haute définition ou export **PDF vectoriel** (avec frustums VP et cote `⌘D`) pour vérification visuelle. |
+| `POST /v1/bookmark` & `POST /v1/project/save` | Gérer les signets caméra nommés (`add`/`select`/`remove`) et sauvegarder le projet `.sskp`. |
 
 ---
 
-## 5. Exemple d'Analyse Scénographique par l'Agent
+### L. Mire de Calage par Défaut (`testGrid`) avec Orientation & Nom Incorporé
+- **Indicateur de haut (TOP)** :
+  - Flèche chevron dorée pointant vers le haut de l'image au sommet du cadre ($y = 0$).
+  - Onglet supérieur `▲ HAUT ▲` en haut du cadre.
+  - Marqueur de pied `▼` sur la bordure basse pour une différenciation immédiate du haut et du bas quelle que soit la rotation (paysage, portrait `90°`, tête en bas `180°`).
+- **Nom du projecteur incorporé dynamiquement** :
+  - Cartouche élégant dans l'hémisphère supérieur de la mire affichant le nom du projecteur (ex: `▲ VP 1 — ZU920ST`).
+  - Invalidation et régénération automatique de la tuile GPU dès que le nom ou les réglages du projecteur changent.
+  - Permet d'identifier instantanément le projecteur émetteur directement sur les surfaces projetées de la maquette 3D.
+
+---
+
+## 6. Exemple d'Analyse Scénographique par l'Agent
 
 Lorsqu'Adrien demande :  
 *« Est-ce qu'un ZU920ST au pont face à 6 m de hauteur peut couvrir tout le cyclo de 8 m de large situé à 5,5 m de distance ? »*

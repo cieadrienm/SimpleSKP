@@ -1,4 +1,3 @@
-import AppKit
 import CryptoKit
 import Foundation
 import Observation
@@ -67,6 +66,8 @@ public final class SimpleUpdater {
     private let defaultsPrefix: String
 
     public var state: State = .idle
+    /// Invoked on the main actor after scheduling the swap-and-relaunch script so the host app can terminate cleanly without coupling `SimpleSKPCore` to AppKit.
+    public var onRequestTerminate: (@MainActor @Sendable () -> Void)?
     public var autoCheckOnLaunch: Bool {
         didSet {
             UserDefaults.standard.set(autoCheckOnLaunch, forKey: defaultsPrefix + "autoCheckUpdates")
@@ -92,7 +93,7 @@ public final class SimpleUpdater {
         self.defaultsPrefix = "\(bundleID)."
         self.currentVersion = currentVersion
             ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
-            ?? "1.0.0"
+            ?? "1.5.0"
         self.currentBuild = currentBuild
             ?? Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "1")
             ?? 1
@@ -353,7 +354,11 @@ public final class SimpleUpdater {
                 try Self.launchSwapAndRestartScript(newAppURL: newAppURL, destURL: destURL)
 
                 await MainActor.run {
-                    NSApp.terminate(nil)
+                    if let terminate = self.onRequestTerminate {
+                        terminate()
+                    } else {
+                        exit(0)
+                    }
                 }
             } catch {
                 await MainActor.run {
@@ -410,10 +415,10 @@ public final class SimpleUpdater {
         proc.arguments = ["-dv", appURL.path]
         let pipe = Pipe()
         proc.standardError = pipe
-        proc.standardOutput = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
         try? proc.run()
-        proc.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
         guard let output = String(data: data, encoding: .utf8) else { return nil }
         for line in output.split(separator: "\n") where line.hasPrefix("TeamIdentifier=") {
             return String(line.dropFirst("TeamIdentifier=".count))
@@ -427,11 +432,12 @@ public final class SimpleUpdater {
         proc.arguments = arguments
         let errPipe = Pipe()
         proc.standardError = errPipe
-        proc.standardOutput = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
         try proc.run()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let errText = String(data: errData, encoding: .utf8) ?? ""
             throw NSError(domain: "SimpleUpdater", code: Int(proc.terminationStatus), userInfo: [
                 NSLocalizedDescriptionKey: errText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? L("Échec de la commande \(path)", "Command \(path) failed")

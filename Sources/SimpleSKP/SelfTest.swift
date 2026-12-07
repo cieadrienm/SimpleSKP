@@ -43,6 +43,54 @@ enum SelfTest {
         view.present(scene)
         check(Snapshot.isNonUniform(view.snapshot()), "Viewport snapshot of the cube is non-uniform")
 
+        // 4b. Native SpaceNavigator HID decoding & C² camera physics.
+        var decoder = SpaceMouseReportDecoder()
+        _ = decoder.decode(reportID: 1, bytes: [0x01, 0x00, 0x00, 0xA2, 0xFE, 0x00, 0x00]) // ty = -350 -> forward == 1.0
+        let decodedAxes = decoder.normalizedAxes
+        let initialDistance = view.rig.pose.distance
+        let initialTarget = view.rig.pose.target
+        view.rig.spaceMouseMode = .orbit
+        view.applySpaceMouseInput(axes: decodedAxes, shift: false, option: false)
+        for _ in 0..<30 { view.rig.step(dt: 1.0 / 60.0) }
+        let zoomedDistance = view.rig.pose.distance
+        view.resetSpaceMouseInput()
+        check(
+            decoder.hasRawDeflection && decodedAxes.forward > 0.9 && zoomedDistance < initialDistance && simd_distance(view.rig.pose.target, initialTarget) < 1e-4,
+            "SpaceNavigator HID decode + C² target-orbit zoom (\(String(format: "%.3f", initialDistance)) → \(String(format: "%.3f", zoomedDistance)) m)"
+        )
+
+        // 4c. Native PS4 DualShock 4 / PS5 DualSense shaping, hybrid Share switcher, touchpad & C² camera physics.
+        var switcher = DualShockModeSwitcher(defaultCameraLayer: .cameraOrbit)
+        _ = switcher.handleSharePressed(at: 1.00)
+        let tapLayer = switcher.handleShareReleased(at: 1.10) // < 260 ms -> locked .scenicSculpt
+        _ = switcher.handleSharePressed(at: 2.00)
+        let untapLayer = switcher.handleShareReleased(at: 2.08) // < 260 ms -> back to .cameraOrbit
+        _ = switcher.handleSharePressed(at: 3.00)
+        let clutchReleaseLayer = switcher.handleShareReleased(at: 3.45) // >= 260 ms -> momentary clutch back to .cameraOrbit
+        var tracker = DualShockTouchpadTracker()
+        let firstTouch = tracker.update(primaryX: 0.4, primaryY: -0.3, secondaryX: 0, secondaryY: 0, timestamp: 1.0)
+        let slideTouch = tracker.update(primaryX: 0.48, primaryY: -0.25, secondaryX: 0, secondaryY: 0, timestamp: 1.02)
+        let liftTouch = tracker.update(primaryX: 0, primaryY: 0, secondaryX: 0, secondaryY: 0, timestamp: 1.04)
+        let preFOV = view.fieldOfView
+        let preDist = view.rig.pose.distance
+        let shapedRight = DualShockSignalShaper.shapeStick(x: 0.0, y: 1.0)
+        view.applyDualShockInput(
+            analog: DualShockAnalogState(rightStick: shapedRight, dpad: SIMD2<Float>(0, 1)),
+            layer: .cameraOrbit,
+            speedGear: .normal
+        )
+        for _ in 0..<25 { view.rig.step(dt: 1.0 / 60.0) }
+        let postDist = view.rig.pose.distance
+        let postFOV = view.fieldOfView
+        view.resetDualShockInput()
+        check(
+            tapLayer == .scenicSculpt && untapLayer == .cameraOrbit && clutchReleaseLayer == .cameraOrbit
+                && firstTouch == .none && liftTouch == .none
+                && ({ if case .oneFingerDelta = slideTouch { return true }; return false })()
+                && postDist < preDist && postFOV < preFOV,
+            "DualShock 4 / DualSense C² orbit zoom + D-Pad optical focal (\(String(format: "%.1f", preFOV))° → \(String(format: "%.1f", postFOV))°)"
+        )
+
         // 5. A real file.
         if let file {
             do {

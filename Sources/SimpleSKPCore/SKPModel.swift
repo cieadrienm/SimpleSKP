@@ -152,11 +152,11 @@ public struct SKPModel: Sendable {
         public init(name: String, camera: Camera?, hiddenLayers: [Int]? = []) { self.name = name; self.camera = camera; self.hiddenLayers = hiddenLayers }
     }
 
-    /// One 32-byte GPU-ready 3D Gaussian Splat or 3D Point Cloud surfel, matching Metal's `Splat` struct:
+    /// One 44-byte GPU-ready 3D Gaussian Splat or 3D Point Cloud surfel, matching Metal's `Splat` struct:
     /// - `px, py, pz`: 3D position in model space (metres, Z up) — 12 bytes
     /// - `colorR, colorG, colorB, colorA`: linear sRGB color (`0…1`+) and opacity (`0…1`) in `Float16` — 8 bytes
-    /// - `covAx, covAy, covAz`: 3D covariance upper triangle `(Σ₀₀, Σ₀₁, Σ₀₂)` in `Float16` — 6 bytes
-    /// - `covBx, covBy, covBz`: 3D covariance upper triangle `(Σ₁₁, Σ₁₂, Σ₂₂)` in `Float16` — 6 bytes
+    /// - `covAx, covAy, covAz`: 3D covariance upper triangle `(Σ₀₀, Σ₀₁, Σ₀₂)` in `Float` — 12 bytes (avoids Float16 underflow on normalized COLMAP/gsplat scenes)
+    /// - `covBx, covBy, covBz`: 3D covariance upper triangle `(Σ₁₁, Σ₁₂, Σ₂₂)` in `Float` — 12 bytes
     public struct PackedSplat: Sendable, Equatable {
         public var px: Float
         public var py: Float
@@ -165,19 +165,19 @@ public struct SKPModel: Sendable {
         public var colorG: Float16
         public var colorB: Float16
         public var colorA: Float16
-        public var covAx: Float16
-        public var covAy: Float16
-        public var covAz: Float16
-        public var covBx: Float16
-        public var covBy: Float16
-        public var covBz: Float16
+        public var covAx: Float
+        public var covAy: Float
+        public var covAz: Float
+        public var covBx: Float
+        public var covBy: Float
+        public var covBz: Float
 
         @inlinable
         public init(
             position: SIMD3<Float>,
             colorR: Float16, colorG: Float16, colorB: Float16, colorA: Float16,
-            covAx: Float16, covAy: Float16, covAz: Float16,
-            covBx: Float16, covBy: Float16, covBz: Float16
+            covAx: Float, covAy: Float, covAz: Float,
+            covBx: Float, covBy: Float, covBz: Float
         ) {
             self.px = position.x
             self.py = position.y

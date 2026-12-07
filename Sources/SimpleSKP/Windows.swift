@@ -14,15 +14,18 @@ class HostedWindowController {
     }
 
     func show<Content: View>(_ content: () -> Content) {
-        let hosting = NSHostingView(rootView: content().preferredColorScheme(.dark))
         if let window {
             window.title = titleProvider()
-            window.contentView = hosting
-            window.setContentSize(hosting.fittingSize)
+            if !window.isVisible {
+                let hosting = NSHostingView(rootView: content().preferredColorScheme(.dark))
+                window.contentView = hosting
+                window.setContentSize(hosting.fittingSize)
+            }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        let hosting = NSHostingView(rootView: content().preferredColorScheme(.dark))
         hosting.frame = NSRect(origin: .zero, size: hosting.fittingSize)
         let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = titleProvider()
@@ -140,6 +143,7 @@ final class FrameProfilerWindowController: NSObject, NSWindowDelegate, NSTableVi
         let p = NSPanel(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
         p.title = L("Profileur de frame", "Frame Profiler")
         p.appearance = NSAppearance(named: .darkAqua)
+        p.backgroundColor = Theme.panel
         p.isFloatingPanel = true
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false

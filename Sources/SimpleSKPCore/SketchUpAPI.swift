@@ -79,7 +79,8 @@ public enum SketchUpAPI {
             preloadSiblings(framework.deletingLastPathComponent().path)
         }
         guard let handle = dlopen(framework.appendingPathComponent("SketchUpAPI").path, RTLD_NOW | RTLD_LOCAL) else {
-            throw SKPError.api(function: "dlopen: " + String(cString: dlerror()), code: -1)
+            let msg = dlerror().map { String(cString: $0) } ?? "unknown error"
+            throw SKPError.api(function: "dlopen: " + msg, code: -1)
         }
         let functions = try Functions(handle: handle)
         functions.SUInitialize()

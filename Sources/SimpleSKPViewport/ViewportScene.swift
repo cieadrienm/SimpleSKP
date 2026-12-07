@@ -167,6 +167,66 @@ public final class ViewportScene: @unchecked Sendable {
         }
     }
 
+    /// When `true`, renders a multi-projector overlap/coverage false-color diagnostic heatmap
+    /// (`0 VP` = dark, `1 VP` = green, `2 VPs` = amber overlap, `3+ VPs` = red).
+    public var projectorCoverageHeatmap: Bool = false {
+        didSet {
+            guard oldValue != projectorCoverageHeatmap else { return }
+            updateVideoProjectors()
+        }
+    }
+
+    /// Interactive architectural section / clipping plane (model space Z-up).
+    /// Cuts away geometry with `dot(pos, normal) > position` (flipped when `sectionPlaneInverted == true`).
+    public var sectionPlaneEnabled: Bool = false {
+        didSet {
+            guard oldValue != sectionPlaneEnabled else { return }
+            updateSectionPlane()
+        }
+    }
+    /// Axis of the section plane: `0` = X (Cour/Jardin), `1` = Y (Lointain/Face), `2` = Z (Ceiling/Floor cut).
+    public var sectionPlaneAxis: Int = 2 {
+        didSet {
+            let clamped = max(0, min(2, sectionPlaneAxis))
+            if sectionPlaneAxis != clamped { sectionPlaneAxis = clamped; return }
+            guard oldValue != sectionPlaneAxis else { return }
+            if sectionPlaneEnabled { updateSectionPlane() }
+        }
+    }
+    /// Coordinate along `sectionPlaneAxis` in metres.
+    public var sectionPlanePosition: Float = 10.0 {
+        didSet {
+            guard abs(oldValue - sectionPlanePosition) > 1e-4 else { return }
+            if sectionPlaneEnabled { updateSectionPlane() }
+        }
+    }
+    /// Inverts which half-space is clipped away.
+    public var sectionPlaneInverted: Bool = false {
+        didSet {
+            guard oldValue != sectionPlaneInverted else { return }
+            if sectionPlaneEnabled { updateSectionPlane() }
+        }
+    }
+
+    /// Packed clipping plane `(nx, ny, nz, offset)` where `dot(mPos, n) > offset` is clipped, or `.zero` when disabled.
+    public var activeClipPlane: SIMD4<Float> {
+        guard sectionPlaneEnabled else { return .zero }
+        let sign: Float = sectionPlaneInverted ? -1.0 : 1.0
+        switch sectionPlaneAxis {
+        case 0: return SIMD4<Float>(sign, 0, 0, sign * sectionPlanePosition)
+        case 1: return SIMD4<Float>(0, sign, 0, sign * sectionPlanePosition)
+        default: return SIMD4<Float>(0, 0, sign, sign * sectionPlanePosition)
+        }
+    }
+
+    /// Current geometry revision incremented whenever visible layer sets change.
+    public var visibleGeometryRevision: UInt64 { sceneGeometryRevision }
+
+    /// Current visibility flags for every layer in `model.layers`.
+    public var currentLayerVisibility: [Bool] {
+        model.layers.indices.map { !hiddenLayers.contains($0) }
+    }
+
     /// Index of the currently selected video projector for highlighting its frustum in the viewport.
     public var selectedVideoProjectorIndex: Int = 0 {
         didSet {
@@ -208,6 +268,12 @@ public final class ViewportScene: @unchecked Sendable {
     private func updateBackdrop() {
         scene.background.contents = Rendering.backdropImage(for: backdropStyle, customColor: customBackdropColor)
         updateEdgeMaterial()
+        if let existingGrid = gridNode, showsGrid {
+            existingGrid.removeFromParentNode()
+            let rebuilt = buildGridNode()
+            gridNode = rebuilt
+            modelRoot.addChildNode(rebuilt)
+        }
     }
 
     /// Adapts the wireframe / edge material color to the active backdrop luminance and shading style so edges always remain contrasted.
@@ -365,6 +431,7 @@ public final class ViewportScene: @unchecked Sendable {
     private var gridNode: SCNNode?
     private(set) var splatNode: SCNNode?
     private(set) var splatRenderer: MetalSplatRenderer?
+    private var splatCropGizmoNode: SCNNode?
     private let pointLightsRoot = SCNNode()
     public let projectorsRoot = SCNNode()
     /// Called on the main queue when a live Syphon or NDI video projector stream delivers a new frame and requires a viewport redraw.
@@ -453,8 +520,8 @@ public final class ViewportScene: @unchecked Sendable {
             sNode.isHidden = hiddenLayers.contains(0)
             sNode.rendererDelegate = renderer
             modelRoot.addChildNode(sNode)
-            self.splatNode = sNode
-            self.splatRenderer = renderer
+        self.splatNode = sNode
+        self.splatRenderer = renderer
         }
         if ProcessInfo.processInfo.environment["SIMPLESKP_TIMING"] == "1" {
             print(String(format: "ViewportScene: %.3f s, %d placements, %d layer sets (%d built), %d nodes", CFAbsoluteTimeGetCurrent() - start,
@@ -1143,6 +1210,103 @@ public final class ViewportScene: @unchecked Sendable {
             return MeasureSnap(position: splatHit, kind: .vertex, layerIndex: 0)
         }
         return nil
+    }
+
+    /// Updates live 120 Hz GPU crop (sphere or box) + model rotation on `MetalSplatRenderer` and
+    /// refreshes the 3D wireframe crop volume gizmo in the viewport.
+    public func updateSplatEdit(_ edit: SplatEditState) {
+        splatRenderer?.editState = edit
+        if let sNode = splatNode {
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0
+            sNode.simdTransform = edit.modelTransform4x4
+            SCNTransaction.commit()
+        }
+        rebuildSplatCropGizmo(edit: edit)
+        onNeedRedraw?()
+    }
+
+    private func rebuildSplatCropGizmo(edit: SplatEditState) {
+        splatCropGizmoNode?.removeFromParentNode()
+        splatCropGizmoNode = nil
+        guard edit.cropShape != .none, edit.showCropGizmo, splatNode != nil else { return }
+
+        var pts: [SIMD3<Float>] = []
+        let c = edit.cropCenter
+        switch edit.cropShape {
+        case .none:
+            return
+        case .box:
+            let h = simd_max(edit.cropBoxSize * 0.5, SIMD3<Float>(repeating: 1e-3))
+            let corners: [SIMD3<Float>] = [
+                c + SIMD3(-h.x, -h.y, -h.z), c + SIMD3( h.x, -h.y, -h.z),
+                c + SIMD3( h.x,  h.y, -h.z), c + SIMD3(-h.x,  h.y, -h.z),
+                c + SIMD3(-h.x, -h.y,  h.z), c + SIMD3( h.x, -h.y,  h.z),
+                c + SIMD3( h.x,  h.y,  h.z), c + SIMD3(-h.x,  h.y,  h.z),
+            ]
+            let edges: [(Int, Int)] = [
+                (0,1),(1,2),(2,3),(3,0),
+                (4,5),(5,6),(6,7),(7,4),
+                (0,4),(1,5),(2,6),(3,7),
+            ]
+            pts.reserveCapacity(edges.count * 2)
+            for (a, b) in edges {
+                pts.append(corners[a])
+                pts.append(corners[b])
+            }
+        case .sphere:
+            let r = max(1e-3, edit.cropRadius)
+            let segs = 64
+            pts.reserveCapacity(segs * 6)
+            for i in 0..<segs {
+                let a0 = Float(i) / Float(segs) * 2.0 * .pi
+                let a1 = Float(i + 1) / Float(segs) * 2.0 * .pi
+                let c0 = cos(a0) * r, s0 = sin(a0) * r
+                let c1 = cos(a1) * r, s1 = sin(a1) * r
+                // XY equator
+                pts.append(c + SIMD3(c0, s0, 0)); pts.append(c + SIMD3(c1, s1, 0))
+                // XZ meridian
+                pts.append(c + SIMD3(c0, 0, s0)); pts.append(c + SIMD3(c1, 0, s1))
+                // YZ meridian
+                pts.append(c + SIMD3(0, c0, s0)); pts.append(c + SIMD3(0, c1, s1))
+            }
+        }
+        guard !pts.isEmpty else { return }
+
+        let vData = pts.withUnsafeBytes { Data($0) }
+        let vSource = SCNGeometrySource(
+            data: vData,
+            semantic: .vertex,
+            vectorCount: pts.count,
+            usesFloatComponents: true,
+            componentsPerVector: 3,
+            bytesPerComponent: MemoryLayout<Float>.size,
+            dataOffset: 0,
+            dataStride: MemoryLayout<SIMD3<Float>>.stride
+        )
+        let indices = [UInt32](0..<UInt32(pts.count))
+        let iData = indices.withUnsafeBytes { Data($0) }
+        let element = SCNGeometryElement(
+            data: iData,
+            primitiveType: .line,
+            primitiveCount: pts.count / 2,
+            bytesPerIndex: MemoryLayout<UInt32>.size
+        )
+        let geom = SCNGeometry(sources: [vSource], elements: [element])
+        let mat = SCNMaterial()
+        mat.lightingModel = .constant
+        mat.diffuse.contents = edit.cropInverted
+            ? NSColor(srgbRed: 0.96, green: 0.42, blue: 0.36, alpha: 0.90)
+            : NSColor(srgbRed: 0.96, green: 0.72, blue: 0.24, alpha: 0.92)
+        mat.writesToDepthBuffer = false
+        geom.materials = [mat]
+
+        let gizmo = SCNNode(geometry: geom)
+        gizmo.name = "splatCropGizmo"
+        gizmo.categoryBitMask = 0 // non-pickable
+        gizmo.renderingOrder = 20
+        modelRoot.addChildNode(gizmo)
+        splatCropGizmoNode = gizmo
     }
 
     /// Fast Morton sub-block AABB raycaster for 3D Gaussian Splats and Point Clouds (used for orbit pivot, double-click recentre, zoom-to-cursor, and `⌘D` measurement).
@@ -2480,13 +2644,17 @@ public final class ViewportScene: @unchecked Sendable {
                 let m = placement.transform
                 let linear = simd_float3x3(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z), SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
                                            SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
-                let normalMatrix = linear.inverse.transpose // what SceneKit applies per node
+                let det = simd_determinant(linear)
+                let normalMatrix = abs(det) > 1e-12 ? linear.inverse.transpose : matrix_identity_float3x3
                 // A mirrored placement reverses the winding: swap two indices so it agrees with the transformed normal.
-                let (b, c) = simd_determinant(linear) < 0 ? (2, 1) : (1, 2)
+                let (b, c) = det < 0 ? (2, 1) : (1, 2)
                 mesh.positions.withUnsafeBufferPointer { positions in
                     mesh.normals.withUnsafeBufferPointer { normals in
                         for i in 0..<positions.count {
-                            let p = m * SIMD4(positions[i], 1), n = simd_normalize(normalMatrix * normals[i])
+                            let p = m * SIMD4(positions[i], 1)
+                            let rawN = normalMatrix * normals[i]
+                            let nLen = simd_length(rawN)
+                            let n = (nLen > 1e-7 && nLen.isFinite) ? (rawN / nLen) : SIMD3<Float>(0, 0, 1)
                             let p3 = SIMD3<Float>(p.x, p.y, p.z)
                             lo = simd_min(lo, p3)
                             hi = simd_max(hi, p3)
@@ -2684,7 +2852,7 @@ public final class ViewportScene: @unchecked Sendable {
             material.transparencyMode = .dualLayer
             material.writesToDepthBuffer = false // edges and opaque geometry behind glass stay visible
         }
-        if projectorsShaderActive {
+        if projectorsShaderActive || sectionPlaneEnabled {
             applyCurrentProjectorShader(to: material)
         }
         return material
@@ -2788,7 +2956,9 @@ public final class ViewportScene: @unchecked Sendable {
                 zFar: zFar,
                 photometricSimulation: photometricSimulation,
                 photometricReferenceLux: photometricReferenceLux,
-                bounceMatrices: bounceMats
+                bounceMatrices: bounceMats,
+                coverageHeatmap: projectorCoverageHeatmap,
+                clipPlane: activeClipPlane
             )
             projectorsShaderActive = true
         } else if projectorsShaderActive {
@@ -2800,7 +2970,14 @@ public final class ViewportScene: @unchecked Sendable {
             projectorRenderer.stopAllLiveClients()
         }
 
-        if active.count != lastShaderActiveProjectorCount {
+        splatRenderer?.clipPlane = activeClipPlane
+        splatRenderer?.updateProjectors(
+            count: active.count,
+            paramTexture: active.isEmpty ? nil : projectorRenderer.paramAtlasTexture,
+            colorTexture: active.isEmpty ? nil : projectorRenderer.colorAtlasTexture
+        )
+
+        if active.count != lastShaderActiveProjectorCount || (active.isEmpty && sectionPlaneEnabled) {
             lastShaderActiveProjectorCount = active.count
             var allFaceMaterials: [SCNMaterial] = [defaultMaterial, clayMaterial]
             allFaceMaterials.append(contentsOf: materials.values)
@@ -2810,6 +2987,49 @@ public final class ViewportScene: @unchecked Sendable {
             }
         }
 
+        rebuildProjectorGizmosIfNeeded()
+    }
+
+    private func updateSectionPlane() {
+        let clip = activeClipPlane
+        splatRenderer?.clipPlane = clip
+        if projectorsShaderActive {
+            updateVideoProjectors()
+            return
+        }
+        var allFaceMaterials: [SCNMaterial] = [defaultMaterial, clayMaterial]
+        allFaceMaterials.append(contentsOf: materials.values)
+        allFaceMaterials.append(contentsOf: xrayMaterials.values)
+        for mat in allFaceMaterials {
+            applyCurrentProjectorShader(to: mat, activeProjectors: [])
+        }
+    }
+
+    private var lastGizmoSignature: Int = 0
+
+    private func rebuildProjectorGizmosIfNeeded() {
+        var hasher = Hasher()
+        hasher.combine(videoProjectors.count)
+        hasher.combine(selectedVideoProjectorIndex)
+        hasher.combine(selectedVideoProjectorIndices.sorted())
+        hasher.combine(sceneGeometryRevision)
+        for p in videoProjectors {
+            hasher.combine(p.opticalPoseKey)
+            hasher.combine(p.showsFrustum)
+            hasher.combine(p.isEnabled)
+            hasher.combine(p.isStageLight)
+            if p.isStageLight {
+                let c = p.effectiveBeamRGB
+                hasher.combine(Int((c.x * 20).rounded()))
+                hasher.combine(Int((c.y * 20).rounded()))
+                hasher.combine(Int((c.z * 20).rounded()))
+            }
+        }
+        let sig = hasher.finalize()
+        if sig == lastGizmoSignature && !projectorsRoot.childNodes.isEmpty == !videoProjectors.isEmpty {
+            return
+        }
+        lastGizmoSignature = sig
         rebuildProjectorGizmos()
     }
 
@@ -2861,7 +3081,14 @@ public final class ViewportScene: @unchecked Sendable {
               let paramProp = projectorRenderer.paramProperty
         else {
             material.emission.contents = NSColor.black
-            if let baseSnippet {
+            if sectionPlaneEnabled {
+                let clipSnippet = VideoProjectorRenderer.sectionPlaneSurfaceModifier + (baseSnippet.map { "\n" + $0 } ?? "")
+                if material.shaderModifiers?[.surface] != clipSnippet {
+                    material.shaderModifiers = [.surface: clipSnippet]
+                }
+                let cp = activeClipPlane
+                material.setValue(NSValue(scnVector4: SCNVector4(cp.x, cp.y, cp.z, cp.w)), forKey: "sskp_clipPlane")
+            } else if let baseSnippet {
                 material.shaderModifiers = [.surface: baseSnippet]
             } else {
                 material.shaderModifiers = nil

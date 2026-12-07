@@ -6,12 +6,12 @@ import SimpleSKPVideoBridge
 import simd
 
 /// Offscreen Metal shadow-map & pattern atlas renderer for `VideoProjector` instances in `ViewportScene`.
-/// Supports up to 12 simultaneous active projectors and stage lights in a 4×4 atlas:
+/// Supports up to 16 simultaneous active projectors and stage lights in a 4×4 atlas:
 /// - `depthBuffer`: `2048 × 2048` `Float32` metric depth buffer (sixteen `512 × 512` tiles storing linear eye-depth `z_e` in metres)
 /// - `colorBuffer`: `2560 × 1600` `UInt32` RGBA8 atlas (sixteen `640 × 400` 16:10 tiles)
 /// - `paramsBuffer`: packed `Float4` uniform buffer for SceneKit's `.surface` shader modifier
 final class VideoProjectorRenderer: @unchecked Sendable {
-    static let maxActiveProjectors = 12
+    static let maxActiveProjectors = 16
     static let atlasGridCols = 4
     static let atlasGridRows = 4
     static let depthTileSize = 512
@@ -22,6 +22,7 @@ final class VideoProjectorRenderer: @unchecked Sendable {
     static let colorAtlasHeight = colorTileHeight * atlasGridRows // 1600
     static let paramTexWidth = 32
     static let paramTexHeight = 16
+    private static let bounceProbeSize = 16
 
     struct FaceChunkRef {
         var positions: MTLBuffer
@@ -49,8 +50,12 @@ final class VideoProjectorRenderer: @unchecked Sendable {
 
     private var depthAtlasTexture: MTLTexture?
     private var hwDepthTexture: MTLTexture?
-    private var colorAtlasTexture: MTLTexture?
-    private var paramAtlasTexture: MTLTexture?
+    private(set) var colorAtlasTexture: MTLTexture?
+    private(set) var paramAtlasTexture: MTLTexture?
+    private var bounceProbeTexture: MTLTexture?
+    private var activeProjectorCount: Int = 0
+
+    var currentActiveCount: Int { activeProjectorCount }
 
     private(set) var depthProperty: SCNMaterialProperty?
     private(set) var colorProperty: SCNMaterialProperty?
@@ -367,16 +372,29 @@ final class VideoProjectorRenderer: @unchecked Sendable {
                 paramProperty = prop
             }
         }
+        if bounceProbeTexture == nil {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm,
+                width: Self.bounceProbeSize,
+                height: Self.bounceProbeSize,
+                mipmapped: false
+            )
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .shared
+            bounceProbeTexture = device.makeTexture(descriptor: desc)
+        }
     }
 
-    /// Uploads per-projector optical matrices, photometric parameters, and 4-quadrant bounce matrices into `paramAtlasTexture`.
+    /// Uploads per-projector optical matrices, photometric parameters, soft-edge blend, coverage heatmap, clipping plane, and 4-quadrant bounce matrices into `paramAtlasTexture`.
     func updateParamTexture(
         activeProjectors: [VideoProjector],
         zNear: Float,
         zFar: Float,
         photometricSimulation: Bool,
         photometricReferenceLux: Float,
-        bounceMatrices: [(bPos: simd_float4x4, bNorm: simd_float4x4, bCol: simd_float4x4)]
+        bounceMatrices: [(bPos: simd_float4x4, bNorm: simd_float4x4, bCol: simd_float4x4)],
+        coverageHeatmap: Bool = false,
+        clipPlane: SIMD4<Float> = .zero
     ) {
         ensureTexturesAllocated()
         guard let paramTex = paramAtlasTexture else { return }
@@ -384,7 +402,12 @@ final class VideoProjectorRenderer: @unchecked Sendable {
         let h = Self.paramTexHeight
         var texels = [SIMD4<Float>](repeating: .zero, count: w * h)
         let count = min(activeProjectors.count, Self.maxActiveProjectors)
+        activeProjectorCount = count
         let refLux: Float = photometricSimulation ? photometricReferenceLux : 0.0
+
+        // Row 0 global feature slots: x=22 (coverageHeatmap), x=23 (clipPlane xyz=normal, w=offset)
+        texels[22] = SIMD4<Float>(coverageHeatmap ? 1.0 : 0.0, 0.0, 0.0, 0.0)
+        texels[23] = clipPlane
 
         for i in 0..<count {
             let p = activeProjectors[i]
@@ -396,7 +419,8 @@ final class VideoProjectorRenderer: @unchecked Sendable {
             texels[rowBase + 3] = vp.columns.3
             texels[rowBase + 4] = SIMD4<Float>(p.position.x, p.position.y, p.position.z, p.intensity)
             texels[rowBase + 5] = SIMD4<Float>(p.effectiveLumens, p.throwRatio, p.spec.aspectRatio, refLux)
-            if i < bounceMatrices.count {
+            var hasBounce: Float = 0.0
+            if i < bounceMatrices.count && p.reverbIntensity > 0.001 {
                 let b = bounceMatrices[i]
                 texels[rowBase + 6]  = b.bPos.columns.0
                 texels[rowBase + 7]  = b.bPos.columns.1
@@ -410,6 +434,7 @@ final class VideoProjectorRenderer: @unchecked Sendable {
                 texels[rowBase + 15] = b.bCol.columns.1
                 texels[rowBase + 16] = b.bCol.columns.2
                 texels[rowBase + 17] = b.bCol.columns.3
+                hasBounce = 1.0
             }
             let beamRGB = p.effectiveBeamRGB
             texels[rowBase + 18] = SIMD4<Float>(beamRGB.x, beamRGB.y, beamRGB.z, p.whiteChannel)
@@ -420,7 +445,8 @@ final class VideoProjectorRenderer: @unchecked Sendable {
             } else {
                 kindCode = 0.0
             }
-            texels[rowBase + 20] = SIMD4<Float>(kindCode, p.edgeSoftness, 0.0, 0.0)
+            texels[rowBase + 20] = SIMD4<Float>(kindCode, p.edgeSoftness, hasBounce, p.blendGamma)
+            texels[rowBase + 21] = SIMD4<Float>(p.blendLeft, p.blendRight, p.blendTop, p.blendBottom)
         }
 
         texels.withUnsafeBytes { rawBuf in
@@ -476,7 +502,7 @@ final class VideoProjectorRenderer: @unchecked Sendable {
                     continue
                 }
                 if p.pattern == .syphon || p.pattern == .ndi {
-                    let key = "\(p.specID)|\(p.pattern.rawValue)|\(p.liveSourceID ?? "")|\(p.liveSourceName ?? "")"
+                    let key = "\(p.name)|\(p.specID)|\(p.pattern.rawValue)|\(p.liveSourceID ?? "")|\(p.liveSourceName ?? "")"
                     let keyChanged = (cachedPatternKeys[slot] != key)
                     if keyChanged {
                         cachedPatternKeys[slot] = key
@@ -484,7 +510,7 @@ final class VideoProjectorRenderer: @unchecked Sendable {
                     }
                     _ = updateLiveVideoSlot(for: p, slot: slot, into: colorTex, forceFallbackIfDisconnected: keyChanged)
                 } else {
-                    let key = "\(p.specID)|\(p.pattern.rawValue)|\(p.customImagePath ?? "")"
+                    let key = "\(p.name)|\(p.specID)|\(p.pattern.rawValue)|\(p.customImagePath ?? "")"
                     if cachedPatternKeys[slot] != key {
                         uploadPatternTile(for: p, slot: slot, into: colorTex)
                         cachedPatternKeys[slot] = key
@@ -798,18 +824,35 @@ final class VideoProjectorRenderer: @unchecked Sendable {
             encoder.endEncoding()
         }
 
-        cmdBuf.commit()
-        cmdBuf.waitUntilCompleted()
-
-        // Update the 4-quadrant indirect reverberation tints from the freshly blitted tile
-        let bytesPerRow = w * 4
-        var pixels = [UInt8](repeating: 0, count: h * bytesPerRow)
-        let region = MTLRegionMake2D(col * w, row * h, w, h)
-        pixels.withUnsafeMutableBytes { rawBuf in
-            guard let baseAddress = rawBuf.baseAddress else { return }
-            atlasTexture.getBytes(baseAddress, bytesPerRow: bytesPerRow, from: region, mipmapLevel: 0)
+        // Also downsample into a tiny 16×16 shared probe texture (1 KB instead of 1 MB) for async 4-quadrant bounce sampling without stalling the main thread.
+        if let probeTex = bounceProbeTexture {
+            let probeDesc = MTLRenderPassDescriptor()
+            probeDesc.colorAttachments[0].texture = probeTex
+            probeDesc.colorAttachments[0].loadAction = .dontCare
+            probeDesc.colorAttachments[0].storeAction = .store
+            if let probeEnc = cmdBuf.makeRenderCommandEncoder(descriptor: probeDesc) {
+                probeEnc.setRenderPipelineState(blitTilePipeline)
+                var flipFlag: UInt32 = flipY ? 1 : 0
+                probeEnc.setVertexBytes(&flipFlag, length: MemoryLayout<UInt32>.stride, index: 0)
+                probeEnc.setFragmentTexture(sourceTexture, index: 0)
+                probeEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                probeEnc.endEncoding()
+            }
+            let probeSize = Self.bounceProbeSize
+            cmdBuf.addCompletedHandler { [weak self] _ in
+                var tinyPixels = [UInt8](repeating: 0, count: probeSize * probeSize * 4)
+                tinyPixels.withUnsafeMutableBytes { rawBuf in
+                    guard let baseAddress = rawBuf.baseAddress else { return }
+                    probeTex.getBytes(baseAddress, bytesPerRow: probeSize * 4, from: MTLRegionMake2D(0, 0, probeSize, probeSize), mipmapLevel: 0)
+                }
+                let tints = Self.computeQuadrantBounceTints(pixels: tinyPixels, width: probeSize, height: probeSize)
+                DispatchQueue.main.async {
+                    self?.cachedQuadrantTints[slot] = tints
+                }
+            }
         }
-        cachedQuadrantTints[slot] = Self.computeQuadrantBounceTints(pixels: pixels, width: w, height: h)
+
+        cmdBuf.commit()
     }
 
     // MARK: - Pattern Generation & Upload
@@ -1127,6 +1170,88 @@ final class VideoProjectorRenderer: @unchecked Sendable {
         ctx.setStrokeColor(CGColor(srgbRed: 0.15, green: 0.88, blue: 0.98, alpha: 1.0))
         ctx.setLineWidth(2.0)
         ctx.stroke(rect.insetBy(dx: 8.0, dy: 8.0))
+
+        // --- TOP ORIENTATION MARKERS & PROJECTOR NAME ---
+        // 1. Top chevron / arrow at upper frame edge (cx, 10..38) pointing towards y = 0 (top of image)
+        ctx.setFillColor(CGColor(srgbRed: 1.0, green: 0.80, blue: 0.18, alpha: 1.0))
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: cx, y: 10))
+        ctx.addLine(to: CGPoint(x: cx - 16, y: 28))
+        ctx.addLine(to: CGPoint(x: cx - 6, y: 28))
+        ctx.addLine(to: CGPoint(x: cx - 6, y: 38))
+        ctx.addLine(to: CGPoint(x: cx + 6, y: 38))
+        ctx.addLine(to: CGPoint(x: cx + 6, y: 28))
+        ctx.addLine(to: CGPoint(x: cx + 16, y: 28))
+        ctx.closePath()
+        ctx.fillPath()
+
+        // 2. Bottom baseline tick (indicating BAS)
+        ctx.setFillColor(CGColor(srgbRed: 0.45, green: 0.50, blue: 0.60, alpha: 0.80))
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: cx - 12, y: h - 14))
+        ctx.addLine(to: CGPoint(x: cx + 12, y: h - 14))
+        ctx.addLine(to: CGPoint(x: cx, y: h - 24))
+        ctx.closePath()
+        ctx.fillPath()
+
+        // 3. Typography: Top border tag "▲ HAUT ▲" and Main Projector Name Badge
+        let rawName = projector.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = rawName.isEmpty ? "VP" : rawName
+
+        NSGraphicsContext.saveGraphicsState()
+        let nsgc = NSGraphicsContext(cgContext: ctx, flipped: true)
+        NSGraphicsContext.current = nsgc
+
+        // 3a. Top border tag "▲ HAUT ▲"
+        let topTag = "▲ HAUT ▲" as NSString
+        let tagFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .black)
+        let tagAttrs: [NSAttributedString.Key: Any] = [
+            .font: tagFont,
+            .foregroundColor: NSColor(srgbRed: 1.0, green: 0.85, blue: 0.20, alpha: 1.0),
+        ]
+        let tagSize = topTag.size(withAttributes: tagAttrs)
+        let tagRect = CGRect(x: cx - tagSize.width * 0.5 - 8, y: 40, width: tagSize.width + 16, height: 18)
+        let tagPath = NSBezierPath(roundedRect: tagRect, xRadius: 4, yRadius: 4)
+        NSColor(srgbRed: 0.05, green: 0.07, blue: 0.12, alpha: 0.90).setFill()
+        tagPath.fill()
+        topTag.draw(at: CGPoint(x: cx - tagSize.width * 0.5, y: 40 + (18 - tagSize.height) * 0.5), withAttributes: tagAttrs)
+
+        // 3b. Main Projector Name Badge in upper hemisphere (between inner and outer circles: y ≈ 112)
+        let nameFont = NSFont.systemFont(ofSize: 16, weight: .bold)
+        let nameText = displayName as NSString
+        let nameAttrs: [NSAttributedString.Key: Any] = [
+            .font: nameFont,
+            .foregroundColor: NSColor.white,
+        ]
+        let nameSize = nameText.size(withAttributes: nameAttrs)
+
+        let arrowAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 15, weight: .heavy),
+            .foregroundColor: NSColor(srgbRed: 0.22, green: 0.92, blue: 0.65, alpha: 1.0),
+        ]
+        let arrowText = "▲" as NSString
+        let arrowSize = arrowText.size(withAttributes: arrowAttrs)
+
+        let padX: CGFloat = 14
+        let badgeH: CGFloat = 30
+        let badgeW = nameSize.width + arrowSize.width + 8 + padX * 2
+        let badgeY = cy - rMain * 0.56 - badgeH * 0.5
+        let badgeRect = CGRect(x: cx - badgeW * 0.5, y: badgeY, width: badgeW, height: badgeH)
+
+        let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: badgeH * 0.5, yRadius: badgeH * 0.5)
+        NSColor(srgbRed: 0.04, green: 0.08, blue: 0.15, alpha: 0.94).setFill()
+        badgePath.fill()
+        NSColor(srgbRed: 0.15, green: 0.88, blue: 0.98, alpha: 1.0).setStroke()
+        badgePath.lineWidth = 1.8
+        badgePath.stroke()
+
+        let arrowOrigin = CGPoint(x: badgeRect.minX + padX, y: badgeY + (badgeH - arrowSize.height) * 0.5)
+        arrowText.draw(at: arrowOrigin, withAttributes: arrowAttrs)
+
+        let nameOrigin = CGPoint(x: arrowOrigin.x + arrowSize.width + 6, y: badgeY + (badgeH - nameSize.height) * 0.5)
+        nameText.draw(at: nameOrigin, withAttributes: nameAttrs)
+
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawColorBars(for projector: VideoProjector, in ctx: CGContext, width w: CGFloat, height h: CGFloat) {
@@ -1177,6 +1302,23 @@ final class VideoProjectorRenderer: @unchecked Sendable {
 
     // MARK: - SceneKit Surface Shader Modifier
 
+    /// Standalone lightweight clipping-plane shader modifier used when a section plane is active with 0 projectors.
+    static let sectionPlaneSurfaceModifier = """
+    #pragma arguments
+    float4 sskp_clipPlane;
+
+    #pragma body
+    if (dot(sskp_clipPlane.xyz, sskp_clipPlane.xyz) > 0.25) {
+        float3 sskp_cwPos = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 sskp_cmPos = float3(sskp_cwPos.x, -sskp_cwPos.z, sskp_cwPos.y);
+        if (dot(sskp_cmPos, sskp_clipPlane.xyz) > sskp_clipPlane.w) {
+            discard_fragment();
+        }
+    }
+    """
+
+    /// SceneKit `.surface` shader modifier supporting up to 16 simultaneous projectors/stage lights,
+    /// depth occlusion, soft-edge blending, multi-VP overlap heatmap, section clipping plane, and 4-quadrant indirect bounce.
     static let surfaceShaderModifier = """
     #pragma arguments
     int sskp_projCount;
@@ -1185,29 +1327,41 @@ final class VideoProjectorRenderer: @unchecked Sendable {
     texture2d<float, access::sample> sskp_projData;
 
     #pragma body
-    _surface.emission.rgb = float3(0.0);
+    // Preserve intentional hover/pulse emission tint while zeroing SceneKit's dummy white enabler (1,1,1).
+    if (dot(_surface.emission.rgb, float3(1.0)) > 2.95) {
+        _surface.emission.rgb = float3(0.0);
+    }
+    float4 sskp_clipPlane = sskp_projData.read(uint2(23u, 0u), 0);
+    float3 sskp_wPos = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+    // Convert world space (Y-up) back to modelRoot space (Z-up, rotated -pi/2 around X)
+    float3 sskp_mPos = float3(sskp_wPos.x, -sskp_wPos.z, sskp_wPos.y);
+    if (dot(sskp_clipPlane.xyz, sskp_clipPlane.xyz) > 0.25) {
+        if (dot(sskp_mPos, sskp_clipPlane.xyz) > sskp_clipPlane.w) {
+            discard_fragment();
+        }
+    }
     if (sskp_projCount > 0) {
-        float3 sskp_wPos = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
         float3 sskp_wNorm = normalize((scn_frame.inverseViewTransform * float4(_surface.geometryNormal, 0.0)).xyz);
         float3 sskp_wCam = scn_frame.inverseViewTransform[3].xyz;
         if (dot(sskp_wNorm, sskp_wCam - sskp_wPos) < 0.0) {
             sskp_wNorm = -sskp_wNorm;
         }
-        // Convert world space (Y-up) back to modelRoot space (Z-up, rotated -pi/2 around X)
-        float3 sskp_mPos = float3(sskp_wPos.x, -sskp_wPos.z, sskp_wPos.y);
         float3 sskp_mNorm = float3(sskp_wNorm.x, -sskp_wNorm.z, sskp_wNorm.y);
         float3 sskp_totalProj = float3(0.0);
         float3 sskp_totalRebond = float3(0.0);
+        bool sskp_heatmap = sskp_projData.read(uint2(22u, 0u), 0).x > 0.5;
+        int sskp_hitCount = 0;
 
         constexpr sampler sskp_depthSampler(coord::normalized, filter::nearest, address::clamp_to_edge);
         constexpr sampler sskp_colorSampler(coord::normalized, filter::linear, address::clamp_to_edge);
 
-        for (int sskp_i = 0; sskp_i < 12; ++sskp_i) {
+        for (int sskp_i = 0; sskp_i < 16; ++sskp_i) {
             if (sskp_i >= sskp_projCount) { break; }
             uint sskp_row = uint(sskp_i);
             float4 sskp_pi = sskp_projData.read(uint2(4u, sskp_row), 0);
             float sskp_intensity = sskp_pi.w;
             if (sskp_intensity <= 0.0001) { continue; }
+            float4 sskp_shape = sskp_projData.read(uint2(20u, sskp_row), 0);
             float4x4 sskp_vp = float4x4(
                 sskp_projData.read(uint2(0u, sskp_row), 0),
                 sskp_projData.read(uint2(1u, sskp_row), 0),
@@ -1215,45 +1369,47 @@ final class VideoProjectorRenderer: @unchecked Sendable {
                 sskp_projData.read(uint2(3u, sskp_row), 0)
             );
 
-            // 1. Indirect Light Reverberation (QuestVR Seine Musicale 4-Quadrant Bounce)
-            float4x4 sskp_bPosMat = float4x4(
-                sskp_projData.read(uint2(6u,  sskp_row), 0),
-                sskp_projData.read(uint2(7u,  sskp_row), 0),
-                sskp_projData.read(uint2(8u,  sskp_row), 0),
-                sskp_projData.read(uint2(9u,  sskp_row), 0)
-            );
-            float4x4 sskp_bNormMat = float4x4(
-                sskp_projData.read(uint2(10u, sskp_row), 0),
-                sskp_projData.read(uint2(11u, sskp_row), 0),
-                sskp_projData.read(uint2(12u, sskp_row), 0),
-                sskp_projData.read(uint2(13u, sskp_row), 0)
-            );
-            float4x4 sskp_bColMat = float4x4(
-                sskp_projData.read(uint2(14u, sskp_row), 0),
-                sskp_projData.read(uint2(15u, sskp_row), 0),
-                sskp_projData.read(uint2(16u, sskp_row), 0),
-                sskp_projData.read(uint2(17u, sskp_row), 0)
-            );
-            float3 sskp_projRebond = float3(0.0);
-            for (int sskp_q = 0; sskp_q < 4; ++sskp_q) {
-                float4 sskp_bp = sskp_bPosMat[sskp_q];
-                float sskp_rad = sskp_bp.w;
-                if (sskp_rad <= 0.05) { continue; }
-                float3 sskp_bNorm = sskp_bNormMat[sskp_q].xyz;
-                float3 sskp_bCol = sskp_bColMat[sskp_q].xyz;
-                float3 sskp_versImpact = sskp_bp.xyz - sskp_mPos;
-                float sskp_d2 = dot(sskp_versImpact, sskp_versImpact);
-                float3 sskp_dir = sskp_versImpact * rsqrt(max(sskp_d2, 2.25));
-                float sskp_prox = 1.0 / (1.0 + sskp_d2 / (sskp_rad * sskp_rad));
-                float sskp_cosRecv = dot(sskp_mNorm, sskp_dir);
-                float sskp_orient = smoothstep(-0.20, 0.15, sskp_cosRecv) * (0.50 + 0.50 * clamp(sskp_cosRecv * 0.5 + 0.5, 0.0, 1.0));
-                float sskp_cosEmit = dot(-sskp_dir, sskp_bNorm);
-                float sskp_hemi = smoothstep(0.03, 0.35, sskp_cosEmit) * (0.55 + 0.45 * clamp(sskp_cosEmit * 0.5 + 0.5, 0.0, 1.0));
-                float sskp_roomEnv = 1.0 / (1.0 + sskp_d2 / (sskp_rad * sskp_rad * 3.5));
-                float sskp_poids = mix(0.28 * sskp_roomEnv, 1.0, sskp_prox * sskp_orient) * sskp_hemi;
-                sskp_projRebond += sskp_bCol * sskp_poids;
+            // 1. Indirect Light Reverberation (skip all 12 texel reads when reverb is disabled or heatmap is active)
+            if (!sskp_heatmap && sskp_shape.z > 0.5) {
+                float4x4 sskp_bPosMat = float4x4(
+                    sskp_projData.read(uint2(6u,  sskp_row), 0),
+                    sskp_projData.read(uint2(7u,  sskp_row), 0),
+                    sskp_projData.read(uint2(8u,  sskp_row), 0),
+                    sskp_projData.read(uint2(9u,  sskp_row), 0)
+                );
+                float4x4 sskp_bNormMat = float4x4(
+                    sskp_projData.read(uint2(10u, sskp_row), 0),
+                    sskp_projData.read(uint2(11u, sskp_row), 0),
+                    sskp_projData.read(uint2(12u, sskp_row), 0),
+                    sskp_projData.read(uint2(13u, sskp_row), 0)
+                );
+                float4x4 sskp_bColMat = float4x4(
+                    sskp_projData.read(uint2(14u, sskp_row), 0),
+                    sskp_projData.read(uint2(15u, sskp_row), 0),
+                    sskp_projData.read(uint2(16u, sskp_row), 0),
+                    sskp_projData.read(uint2(17u, sskp_row), 0)
+                );
+                float3 sskp_projRebond = float3(0.0);
+                for (int sskp_q = 0; sskp_q < 4; ++sskp_q) {
+                    float4 sskp_bp = sskp_bPosMat[sskp_q];
+                    float sskp_rad = sskp_bp.w;
+                    if (sskp_rad <= 0.05) { continue; }
+                    float3 sskp_bNorm = sskp_bNormMat[sskp_q].xyz;
+                    float3 sskp_bCol = sskp_bColMat[sskp_q].xyz;
+                    float3 sskp_versImpact = sskp_bp.xyz - sskp_mPos;
+                    float sskp_d2 = dot(sskp_versImpact, sskp_versImpact);
+                    float3 sskp_dir = sskp_versImpact * rsqrt(max(sskp_d2, 2.25));
+                    float sskp_prox = 1.0 / (1.0 + sskp_d2 / (sskp_rad * sskp_rad));
+                    float sskp_cosRecv = dot(sskp_mNorm, sskp_dir);
+                    float sskp_orient = smoothstep(-0.20, 0.15, sskp_cosRecv) * (0.50 + 0.50 * clamp(sskp_cosRecv * 0.5 + 0.5, 0.0, 1.0));
+                    float sskp_cosEmit = dot(-sskp_dir, sskp_bNorm);
+                    float sskp_hemi = smoothstep(0.03, 0.35, sskp_cosEmit) * (0.55 + 0.45 * clamp(sskp_cosEmit * 0.5 + 0.5, 0.0, 1.0));
+                    float sskp_roomEnv = 1.0 / (1.0 + sskp_d2 / (sskp_rad * sskp_rad * 3.5));
+                    float sskp_poids = mix(0.28 * sskp_roomEnv, 1.0, sskp_prox * sskp_orient) * sskp_hemi;
+                    sskp_projRebond += sskp_bCol * sskp_poids;
+                }
+                sskp_totalRebond += sskp_projRebond * 0.25;
             }
-            sskp_totalRebond += sskp_projRebond * 0.25;
 
             // 2. Direct Optical Frustum Projection & Depth-Map Occlusion
             float4 sskp_clip = sskp_vp * float4(sskp_mPos, 1.0);
@@ -1285,9 +1441,12 @@ final class VideoProjectorRenderer: @unchecked Sendable {
             sskp_vis *= 0.2;
             if (sskp_vis <= 0.001) { continue; }
 
-            // Incidence-angle luminous flux attenuation:
-            // - Surface normal to beam (theta = 0 deg -> ndotl = 1.0) gives 100% optimal flux (sskp_inc = 1.0)
-            // - Grazing incidence (theta -> 90 deg -> ndotl -> 0.0) attenuates smoothly to 0
+            if (sskp_heatmap) {
+                if (sskp_vis > 0.35) { sskp_hitCount += 1; }
+                continue;
+            }
+
+            // Incidence-angle luminous flux attenuation
             float sskp_tInc = clamp(sskp_ndotl / 0.16, 0.0, 1.0);
             float sskp_smoothGrazing = sskp_tInc * sskp_tInc * (3.0 - 2.0 * sskp_tInc);
             float sskp_inc = pow(sskp_ndotl, 1.35) * sskp_smoothGrazing;
@@ -1295,32 +1454,28 @@ final class VideoProjectorRenderer: @unchecked Sendable {
             float4 sskp_photo = sskp_projData.read(uint2(5u, sskp_row), 0);
             float sskp_projGain = sskp_intensity * 1.45;
 
-            // Photometric mode: sskp_photo.w holds reference lux (e.g. 250 lx), sskp_photo.x holds effective lumens,
-            // sskp_photo.y holds throwRatio, sskp_photo.z holds aspectRatio.
             if (sskp_photo.w > 0.5) {
                 float sskp_dEye = max(sskp_w, 0.15);
                 float sskp_tr = max(sskp_photo.y, 0.05);
                 float sskp_ar = max(sskp_photo.z, 0.5);
-                // Physical cross-section area: A = (dEye / TR) * (dEye / (TR * AR)) = dEye^2 / (TR^2 * AR)
                 float sskp_beamArea = (sskp_dEye * sskp_dEye) / (sskp_tr * sskp_tr * sskp_ar);
                 float sskp_lux = sskp_photo.x / max(sskp_beamArea, 0.02);
 
-                // Optical lens falloff / vignetting (ANSI uniformity ~85% center to corner)
                 float2 sskp_cr = float2(sskp_u - 0.5, sskp_v - 0.5) * 2.0;
                 float sskp_r2 = dot(sskp_cr, sskp_cr);
                 float sskp_vignette = clamp(1.0 - 0.16 * min(sskp_r2 * 0.5, 1.0), 0.70, 1.0);
 
-                // Normalise relative to reference lux (refLux maps to ~1.0 SDR white emission)
                 float sskp_refLux = max(sskp_photo.w, 10.0);
                 sskp_projGain = (sskp_lux / sskp_refLux) * sskp_vignette * 1.35;
             }
 
-            // 3. Analytical 4-blade shutters / barn-doors & optical beam profile (RGB/RGBW Stage Lights & Video Projectors)
+            // 3. Analytical 4-blade shutters, soft-edge blending & optical beam profile
             float4 sskp_beamColor = sskp_projData.read(uint2(18u, sskp_row), 0);
             float4 sskp_shutters  = sskp_projData.read(uint2(19u, sskp_row), 0);
-            float4 sskp_shape     = sskp_projData.read(uint2(20u, sskp_row), 0);
+            float4 sskp_blend     = sskp_projData.read(uint2(21u, sskp_row), 0);
             float sskp_kind       = sskp_shape.x;
             float sskp_softness   = clamp(sskp_shape.y, 0.005, 1.0);
+            float sskp_blendGamma = max(sskp_shape.w, 0.5);
 
             float sskp_sFeather = max(0.004, sskp_softness * 0.075);
             float sskp_shMask = smoothstep(sskp_shutters.x, sskp_shutters.x + sskp_sFeather, sskp_u)
@@ -1329,49 +1484,75 @@ final class VideoProjectorRenderer: @unchecked Sendable {
                               * smoothstep(sskp_shutters.w, sskp_shutters.w + sskp_sFeather, 1.0 - sskp_v);
             if (sskp_shMask <= 0.001) { continue; }
 
+            // Soft-edge blending feather (per-edge ramp with cosine/power curve for multi-VP overlap)
+            float sskp_bMask = 1.0;
+            if (sskp_blend.x > 0.001) {
+                float t = clamp(sskp_u / sskp_blend.x, 0.0, 1.0);
+                sskp_bMask *= pow(0.5 - 0.5 * cos(t * 3.14159265), sskp_blendGamma * 0.5);
+            }
+            if (sskp_blend.y > 0.001) {
+                float t = clamp((1.0 - sskp_u) / sskp_blend.y, 0.0, 1.0);
+                sskp_bMask *= pow(0.5 - 0.5 * cos(t * 3.14159265), sskp_blendGamma * 0.5);
+            }
+            if (sskp_blend.z > 0.001) {
+                float t = clamp(sskp_v / sskp_blend.z, 0.0, 1.0);
+                sskp_bMask *= pow(0.5 - 0.5 * cos(t * 3.14159265), sskp_blendGamma * 0.5);
+            }
+            if (sskp_blend.w > 0.001) {
+                float t = clamp((1.0 - sskp_v) / sskp_blend.w, 0.0, 1.0);
+                sskp_bMask *= pow(0.5 - 0.5 * cos(t * 3.14159265), sskp_blendGamma * 0.5);
+            }
+
             float3 sskp_img;
             if (sskp_kind >= 1.5) {
-                // Wash / PAR RGBW: smooth cosine flood profile evaluated analytically at native pixel resolution
                 float2 sskp_centered = float2(sskp_u - 0.5, sskp_v - 0.5) * 2.0;
                 float sskp_r = length(sskp_centered);
                 float sskp_outer = 1.04 + 0.14 * sskp_softness;
                 float sskp_falloff = 1.0 - smoothstep(0.14 * (1.0 - sskp_softness), sskp_outer, sskp_r);
                 float sskp_beamProfile = pow(sskp_falloff, mix(1.18, 0.72, sskp_softness));
-                sskp_img = sskp_beamColor.rgb * (sskp_beamProfile * sskp_shMask);
+                sskp_img = sskp_beamColor.rgb * (sskp_beamProfile * sskp_shMask * sskp_bMask);
             } else if (sskp_kind >= 0.5) {
-                // Profile Spot (Découpe): circular optical gate with adjustable knife-edge / frost focus
                 float2 sskp_centered = float2(sskp_u - 0.5, sskp_v - 0.5) * 2.0;
                 float sskp_r = length(sskp_centered);
                 float sskp_inner = max(0.0, 0.96 * (1.0 - sskp_softness * 0.68));
                 float sskp_edge = 1.0 - smoothstep(sskp_inner, 0.98, sskp_r);
                 float sskp_flat = mix(1.0, 0.88, min(sskp_r * sskp_r, 1.0));
-                sskp_img = sskp_beamColor.rgb * (sskp_edge * sskp_flat * sskp_shMask);
+                sskp_img = sskp_beamColor.rgb * (sskp_edge * sskp_flat * sskp_shMask * sskp_bMask);
             } else {
-                // Video Projector: sample 4x4 video/pattern atlas tile + apply shutters and optical tint
-                float3 sskp_texRGB = sskp_projColor.sample(sskp_colorSampler, sskp_atlasUV).rgb;
-                sskp_img = sskp_texRGB * sskp_beamColor.rgb * sskp_shMask;
+                // Video Projector: sample calibrated projection atlas
+                float3 sskp_tex = sskp_projColor.sample(sskp_colorSampler, sskp_atlasUV).rgb;
+                sskp_img = sskp_tex * sskp_beamColor.rgb * (sskp_shMask * sskp_bMask);
             }
 
             float3 sskp_albedo = mix(float3(1.0), _surface.diffuse.rgb, 0.32);
             sskp_totalProj += sskp_img * sskp_albedo * (sskp_projGain * sskp_vis * sskp_inc);
         }
-        // Soft Reinhard compression on accumulated indirect bounce (as in QuestVR rebond_video.gdshaderinc)
-        sskp_totalRebond = sskp_totalRebond / (float3(1.0) + sskp_totalRebond * 0.45);
-        float3 sskp_rebondAlbedo = mix(float3(0.32), _surface.diffuse.rgb, 0.68);
-        float3 sskp_combined = sskp_totalProj + sskp_rebondAlbedo * sskp_totalRebond;
 
-        // Chromatic-preserving filmic highlight roll-off for multi-projector (RGB/RGBW lights + video) additive mixing:
-        // Preserves linear additive color sums up to 1.15, then smoothly rolls off intense overlapping beams
-        // while gently blooming hot cores toward luminous white without hue skewing.
-        float sskp_peak = max(sskp_combined.r, max(sskp_combined.g, sskp_combined.b));
-        if (sskp_peak > 1.15) {
-            float sskp_compressed = 1.15 + (sskp_peak - 1.15) / (1.0 + 0.55 * (sskp_peak - 1.15));
-            float3 sskp_scaled = sskp_combined * (sskp_compressed / sskp_peak);
-            float sskp_luma = dot(sskp_scaled, float3(0.2126, 0.7152, 0.0722));
-            float sskp_hotWhite = clamp((sskp_peak - 1.35) * 0.22, 0.0, 0.35);
-            sskp_combined = mix(sskp_scaled, float3(sskp_luma), sskp_hotWhite);
+        if (sskp_heatmap) {
+            float3 sskp_hmColor = float3(0.04, 0.05, 0.07);
+            if (sskp_hitCount == 1) {
+                sskp_hmColor = float3(0.12, 0.88, 0.42); // 1 VP: optimal coverage (green)
+            } else if (sskp_hitCount == 2) {
+                sskp_hmColor = float3(0.98, 0.72, 0.14); // 2 VPs: soft-edge overlap zone (amber)
+            } else if (sskp_hitCount >= 3) {
+                sskp_hmColor = float3(0.96, 0.22, 0.22); // 3+ VPs: heavy overlap (red)
+            }
+            _surface.emission.rgb += sskp_hmColor;
+        } else {
+            sskp_totalRebond = sskp_totalRebond / (float3(1.0) + sskp_totalRebond * 0.45);
+            float3 sskp_rebondAlbedo = mix(float3(0.32), _surface.diffuse.rgb, 0.68);
+            float3 sskp_combined = sskp_totalProj + sskp_rebondAlbedo * sskp_totalRebond;
+
+            float sskp_peak = max(sskp_combined.r, max(sskp_combined.g, sskp_combined.b));
+            if (sskp_peak > 1.15) {
+                float sskp_compressed = 1.15 + (sskp_peak - 1.15) / (1.0 + 0.55 * (sskp_peak - 1.15));
+                float3 sskp_scaled = sskp_combined * (sskp_compressed / sskp_peak);
+                float sskp_luma = dot(sskp_scaled, float3(0.2126, 0.7152, 0.0722));
+                float sskp_hotWhite = clamp((sskp_peak - 1.35) * 0.22, 0.0, 0.35);
+                sskp_combined = mix(sskp_scaled, float3(sskp_luma), sskp_hotWhite);
+            }
+            _surface.emission.rgb += sskp_combined;
         }
-        _surface.emission.rgb = sskp_combined;
     }
     """
 }

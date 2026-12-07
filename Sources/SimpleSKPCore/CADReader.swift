@@ -247,7 +247,8 @@ public enum CADReader {
         init(location: PluginLocation) throws {
             Self.preloadFrameworks(at: location.frameworksDir.path)
             guard let handle = dlopen(location.binaryURL.path, RTLD_LAZY | RTLD_LOCAL) else {
-                throw SKPError.api(function: "dlopen(DWGImporter): " + String(cString: dlerror()), code: -1)
+                let msg = dlerror().map { String(cString: $0) } ?? "unknown error"
+                throw SKPError.api(function: "dlopen(DWGImporter): " + msg, code: -1)
             }
             guard let pCtor = dlsym(handle, "_ZN8sketchup3dwg11CDDImporterC1Ev"),
                   let pDtor = dlsym(handle, "_ZN8sketchup3dwg11CDDImporterD1Ev"),
@@ -733,16 +734,20 @@ enum DXFNativeParser {
             lines.append( Substring(line.trimmingCharacters(in: .whitespacesAndNewlines)) )
         }
 
+        var lineCursor = 0
         var pairIndex = 0
         let totalPairs = lines.count / 2
         func nextPair() -> (Int, String)? {
-            while pairIndex * 2 + 1 < lines.count {
-                let codeStr = lines[pairIndex * 2]
-                let valStr = String(lines[pairIndex * 2 + 1])
-                pairIndex += 1
+            while lineCursor + 1 < lines.count {
+                let codeStr = lines[lineCursor]
                 if let code = Int(codeStr) {
+                    let valStr = String(lines[lineCursor + 1])
+                    lineCursor += 2
+                    pairIndex += 1
                     return (code, valStr)
                 }
+                // Skip stray blank or malformed line without desynchronizing remaining code/value pairs.
+                lineCursor += 1
             }
             return nil
         }
@@ -1013,16 +1018,25 @@ enum DXFNativeParser {
                     if entity == "SOLID" || entity == "TRACE" {
                         // DXF SOLID orders vertices (0, 1, 3, 2)
                         geo.addQuadOrTri(p0, p1, p3, hasP3 ? p2 : nil, layer: lIdx)
+                        geo.addSegment(p0, p1, layer: lIdx)
+                        if hasP3 && simd_distance_squared(p2, p3) > 1e-10 {
+                            geo.addSegment(p1, p3, layer: lIdx)
+                            geo.addSegment(p3, p2, layer: lIdx)
+                            geo.addSegment(p2, p0, layer: lIdx)
+                        } else {
+                            geo.addSegment(p1, p2, layer: lIdx)
+                            geo.addSegment(p2, p0, layer: lIdx)
+                        }
                     } else {
                         geo.addQuadOrTri(p0, p1, p2, hasP3 ? p3 : nil, layer: lIdx)
-                    }
-                    geo.addSegment(p0, p1, layer: lIdx)
-                    geo.addSegment(p1, p2, layer: lIdx)
-                    if hasP3 && simd_distance_squared(p2, p3) > 1e-10 {
-                        geo.addSegment(p2, p3, layer: lIdx)
-                        geo.addSegment(p3, p0, layer: lIdx)
-                    } else {
-                        geo.addSegment(p2, p0, layer: lIdx)
+                        geo.addSegment(p0, p1, layer: lIdx)
+                        geo.addSegment(p1, p2, layer: lIdx)
+                        if hasP3 && simd_distance_squared(p2, p3) > 1e-10 {
+                            geo.addSegment(p2, p3, layer: lIdx)
+                            geo.addSegment(p3, p0, layer: lIdx)
+                        } else {
+                            geo.addSegment(p2, p0, layer: lIdx)
+                        }
                     }
 
                 case "POINT":
@@ -1150,6 +1164,18 @@ enum DXFNativeParser {
                         if simd_length_squared(basePt) > 1e-10 {
                             for k in bGeo.edgesByLayer.keys {
                                 bGeo.edgesByLayer[k] = bGeo.edgesByLayer[k]!.map { $0 - basePt }
+                            }
+                            for k in bGeo.facesByLayer.keys {
+                                if var batch = bGeo.facesByLayer[k] {
+                                    batch.positions = batch.positions.map { $0 - basePt }
+                                    bGeo.facesByLayer[k] = batch
+                                }
+                            }
+                            for k in bGeo.pointsByLayer.keys {
+                                bGeo.pointsByLayer[k] = bGeo.pointsByLayer[k]!.map { $0 - basePt }
+                            }
+                            for i in bGeo.inserts.indices {
+                                bGeo.inserts[i].position -= basePt
                             }
                         }
                         if !blockName.isEmpty {

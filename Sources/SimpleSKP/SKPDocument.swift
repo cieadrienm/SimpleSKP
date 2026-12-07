@@ -35,19 +35,24 @@ final class SKPDocument: NSDocument {
     }
     override class var writableTypes: [String] { [] }
     override class func isNativeType(_ type: String) -> Bool { false }
-    override var isDocumentEdited: Bool { false }
+    override var isDocumentEdited: Bool { model.sskpURL != nil && model.hasUnsavedSSKPChanges }
 
     override func read(from url: URL, ofType typeName: String) throws {
         let info = try SKPFileInfo.read(url)
         let project: SSKPProject? = url.pathExtension.lowercased() == "sskp"
-            ? (try? SSKPProject.read(from: url))
+            ? try SSKPProject.read(from: url)
             : nil
         // AppKit reads on the main thread: concurrent reading is off by default.
         MainActor.assumeIsolated {
             model.info = info
+            model.onSSKPURLChanged = { [weak self] newURL in
+                self?.fileURL = newURL
+                self?.windowControllers.forEach { $0.synchronizeWindowTitleWithDocumentName() }
+            }
             if let project {
                 model.sskpURL = url
                 model.pendingSSKPProject = project
+                model.hasUnsavedSSKPChanges = false
             }
         }
     }
@@ -106,6 +111,7 @@ final class SKPDocument: NSDocument {
         cancelled.withLock { $0 = true }
         model.cancelProgressiveConstruction()
         model.stopSyphonOutput()
+        model.stopDualShockSculpting()
         if let skp = model.skp { Self.removeTextures(of: skp) }
         super.close()
     }
@@ -193,7 +199,7 @@ final class SKPDocument: NSDocument {
             return model.isReady
         case #selector(toggleShadows(_:)):
             item.state = model.shadowsEnabled ? .on : .off
-            return model.isReady && model.lightingMode == .sun
+            return model.isReady
         case #selector(toggleLightingMode(_:)):
             item.state = model.lightingMode == .point ? .on : .off
             return model.isReady
@@ -221,7 +227,8 @@ final class SKPDocument: NSDocument {
             return model.isReady && model.isCAD && !isEditingText && !model.isFreeFlying
                 && (model.selectedLayerIndex != nil || model.selectedLayerGroupID != nil || model.hoveredLayerIndex != nil)
         case #selector(resetView(_:)), #selector(zoomExtents(_:)):
-            return model.isReady && !isEditingText && !model.isFreeFlying
+            let hasSheet = windowControllers.first?.window?.attachedSheet != nil
+            return model.isReady && !isEditingText && !model.isFreeFlying && !hasSheet
         case #selector(copyImage(_:)), #selector(exportImage(_:)), #selector(exportVectorPDF(_:)), #selector(lookStandard(_:)):
             return model.isReady
         default:

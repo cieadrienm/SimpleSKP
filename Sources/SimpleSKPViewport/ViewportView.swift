@@ -1,4 +1,5 @@
 import Metal
+import os
 import SceneKit
 import SimpleSKPCore
 import SimpleSKPVideoBridge
@@ -163,7 +164,7 @@ public enum SyphonOutputResolution: String, CaseIterable, Identifiable, Sendable
 public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     public private(set) var viewportScene: ViewportScene?
     public let cameraNode = SCNNode()
-    private(set) lazy var rig = CameraRig(node: cameraNode)
+    public private(set) lazy var rig = CameraRig(node: cameraNode)
 
     /// Réglages « Défilement à deux doigts : zoom » (Magic Mouse); orbit otherwise.
     public static var twoFingerScrollZooms = false
@@ -173,6 +174,20 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     public var onPoseChange: ((Float, Float, Float) -> Void)?
     /// Optional override for `resetView(animated:)` so the document model can restore the active scene's camera.
     public var onResetView: ((Bool) -> Void)?
+    /// Optional override for `zoomExtents(animated:)` so keyboard `⇧Z` is undoable through `DocumentModel`.
+    public var onZoomExtents: ((Bool) -> Void)?
+    /// Optional override for the SpaceNavigator left button (defaults to `resetView(animated: true)`).
+    public var onSpaceMouseLeftButton: (() -> Void)?
+    /// Optional override for the SpaceNavigator right button (defaults to `zoomExtents(animated: true)`).
+    public var onSpaceMouseRightButton: (() -> Void)?
+    /// Called whenever DualShock 4 / DualSense analog state changes (used by `DocumentModel` for `PS4·SCÈNE` sculpting).
+    public var onDualShockSculptInput: ((DualShockAnalogState, DualShockControlLayer, DualShockSpeedGear) -> Void)?
+    /// Called on 1-finger touchpad swipe `(dx, dy)` normalized.
+    public var onDualShockTouchpadOneFinger: ((SIMD2<Float>, DualShockControlLayer, DualShockSpeedGear) -> Void)?
+    /// Called on 2-finger vertical touchpad swipe `dy` normalized.
+    public var onDualShockTouchpadTwoFingerY: ((Float, DualShockControlLayer, DualShockSpeedGear) -> Void)?
+    /// Called on discrete DualShock 4 / DualSense button press.
+    public var onDualShockAction: ((DualShockAction, DualShockControlLayer) -> Void)?
     /// Called when the hovered layer under the mouse cursor changes (`nil` when over empty background).
     public var onHoverLayer: ((Int?) -> Void)?
     /// Called when the user clicks an object in the viewport to select its layer in the hierarchy.
@@ -276,6 +291,7 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     private var syphonKeepAliveTimer: Timer?
     private var lastOnScreenRenderTimestamp: TimeInterval = 0
     private var syphonFallbackWorkItem: DispatchWorkItem?
+    private let syphonActiveLock = OSAllocatedUnfairLock(initialState: false)
     nonisolated(unsafe) private var currentRenderStartTime: CFTimeInterval = 0
 
     public var syphonPublishedFrameCount: UInt64 {
@@ -317,6 +333,7 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         camera.fieldOfView = 35 // SketchUp's default
         cameraNode.camera = camera
         cameraNode.name = "camera"
+        rig.displayLinkHostView = self
         rig.onChange = { [unowned self] in
             if batchDepth > 0 {
                 batchPoseChanged = true
@@ -331,8 +348,24 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         rig.onZoomInertiaStep = { [unowned self] stepRatio, point in
             zoom(ratio: stepRatio, at: point, newGesture: false)
         }
+        rig.onFOVLogStep = { [unowned self] deltaLog in
+            if camera.usesOrthographicProjection {
+                orthographicScale = Float(Double(orthographicScale) * Double(exp(deltaLog)))
+            } else {
+                fieldOfView = fieldOfView * exp(deltaLog)
+            }
+        }
         // Free fly & hover highlight read mouseMoved; .activeAlways works even before clicking the viewport.
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    deinit {
+        syphonFallbackWorkItem?.cancel()
+        syphonKeepAliveTimer?.invalidate()
+        if let srv = syphonServer {
+            srv.attach(toMetalLayer: nil)
+            srv.stop()
+        }
     }
 
     public override var acceptsFirstResponder: Bool { true }
@@ -342,12 +375,15 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     var target: SIMD3<Float> { modelToWorld(rig.pose.target) }
 
     public var ambientOcclusionEnabled = false {
-        didSet { Rendering.setAmbientOcclusion(ambientOcclusionEnabled, intensity: ambientOcclusionIntensity, on: camera) }
+        didSet {
+            Rendering.setAmbientOcclusion(isPureSplatScene ? false : ambientOcclusionEnabled, intensity: ambientOcclusionIntensity, on: camera)
+            setNeedsDisplay(bounds)
+        }
     }
 
     public var ambientOcclusionIntensity: CGFloat = Rendering.defaultAmbientOcclusionIntensity {
         didSet {
-            Rendering.setAmbientOcclusion(ambientOcclusionEnabled, intensity: ambientOcclusionIntensity, on: camera)
+            Rendering.setAmbientOcclusion(isPureSplatScene ? false : ambientOcclusionEnabled, intensity: ambientOcclusionIntensity, on: camera)
             setNeedsDisplay(bounds)
         }
     }
@@ -602,6 +638,10 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         scheduleSyphonFallbackIfNeeded()
     }
 
+    private var isPureSplatScene: Bool {
+        (viewportScene?.model.splatCloud != nil) && (viewportScene?.model.stats.faces == 0)
+    }
+
     /// Main thread: shows the scene, applies the file's camera if any, otherwise zooms to extents.
     public func present(_ scene: ViewportScene) {
         viewportScene?.onNeedRedraw = nil
@@ -610,6 +650,13 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
             self?.requestRedraw()
         }
         self.scene = scene.scene
+        // Analytic 3D Gaussian Splats are already smooth anti-aliased ellipses; 4x MSAA, SSAO, and
+        // SceneKit's HDR filmic tone-mapper add zero quality (HDR even washes out trained sRGB colors
+        // and adds a full-screen post-process pass) while multiplying Apple Silicon TBDR cost.
+        let pureSplat = (scene.model.splatCloud != nil) && (scene.model.stats.faces == 0)
+        antialiasingMode = pureSplat ? .none : .multisampling4X
+        camera.wantsHDR = !pureSplat
+        Rendering.setAmbientOcclusion(pureSplat ? false : ambientOcclusionEnabled, intensity: ambientOcclusionIntensity, on: camera)
         cameraNode.removeFromParentNode()
         scene.modelRoot.addChildNode(cameraNode)
         cameraNode.childNodes.forEach { $0.removeFromParentNode() } // the previous scene's fill
@@ -727,7 +774,7 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
                 camera.orthographicScale = Double(rig.pose.distance * tanHalf)
             }
             camera.usesOrthographicProjection = !isPerspective
-            Rendering.setAmbientOcclusion(ambientOcclusionEnabled, intensity: ambientOcclusionIntensity, on: camera)
+            Rendering.setAmbientOcclusion(isPureSplatScene ? false : ambientOcclusionEnabled, intensity: ambientOcclusionIntensity, on: camera)
             refreshMeasurementCamera()
             setNeedsDisplay(bounds)
         }
@@ -809,7 +856,7 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
             return
         }
         guard drag == nil else { return }
-        if event.timestamp > 0, abs(event.timestamp - lastHandledMouseMovedTimestamp) < 1e-6 {
+        if event.timestamp > 0, abs(event.timestamp - lastHandledMouseMovedTimestamp) < 0.016 {
             return
         }
         lastHandledMouseMovedTimestamp = event.timestamp
@@ -901,7 +948,15 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     }
 
     public override func scrollWheel(with event: NSEvent) {
-        let notches = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 14 : event.scrollingDeltaY
+        if event.phase.isEmpty && event.momentumPhase.isEmpty {
+            if SpaceMouseController.shared.shouldIgnoreDiscreteScrollWheel(event) {
+                return
+            }
+        }
+        let rawNotches = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 14 : event.scrollingDeltaY
+        let notches = (event.phase.isEmpty && event.momentumPhase.isEmpty)
+            ? min(max(rawNotches, -2.5), 2.5)
+            : rawNotches
         if drag == .look {
             rig.speedScale = min(16, max(1.0 / 16, rig.speedScale * Float(pow(1.25, notches))))
             return
@@ -928,19 +983,29 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
 
         let gesture = event.hasPreciseScrollingDeltas && !event.phase.isEmpty
         guard gesture else {
-            // Discrete mouse wheel: burst of notches less than 180 ms apart is one gesture, smoothed at 60–120 Hz.
+            // Discrete mouse wheel: burst of notches less than 180 ms apart is one gesture, smoothed in C² at 60–120 Hz.
             allowScrollMomentum = false
             let newGesture = event.timestamp - lastWheel > 0.18
             lastWheel = event.timestamp
-            if newGesture { rig.stop() }
-            smoothZoom(ratio: Float(pow(0.92, notches)), at: point, newGesture: newGesture)
+            if newGesture {
+                zoomAnchor = hit(point)
+            }
+            let isFast = event.modifierFlags.contains(.shift)
+            let mult: Double = isFast ? 2.0 : 1.0
+            rig.enqueueZoom(
+                ratio: Float(pow(0.91, Double(notches) * mult)),
+                at: point,
+                fast: isFast,
+                time: event.timestamp
+            )
             return
         }
 
         let option = event.modifierFlags.contains(.option)
         let isOrbitOrRotateGesture = (is2DNavigationMode && option)
             || (!is2DNavigationMode && !option && !Self.twoFingerScrollZooms)
-        allowScrollMomentum = !isOrbitOrRotateGesture
+        // Use macOS momentum only for two-finger zoom; pan uses CameraRig's C² panCoastServo to avoid double inertia.
+        allowScrollMomentum = Self.twoFingerScrollZooms && !isOrbitOrRotateGesture
 
         if event.phase == .began { rig.stop(); beginPivot(at: point) }
         // The end carries no motion: orbiting/panning by zero would zero the velocity before it can coast.
@@ -989,11 +1054,16 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
 
     public override func keyDown(with event: NSEvent) {
         allowScrollMomentum = false
+        if event.keyCode == 53, isFreeFlying { rig.stop(); isFreeFlying = false; return } // Esc
+        if event.keyCode == 53, isPickingProjectorPoint { rig.stop(); onCancelProjectorPick?(); return } // Esc in projector pick
+        if event.keyCode == 53, isMeasuring { rig.stop(); onMeasureEscape?(); return } // Esc in measure tool
+        if press(event) {
+            if !event.isARepeat {
+                rig.stopGlideAndPointerCoast()
+            }
+            return
+        }
         rig.stop()
-        if event.keyCode == 53, isFreeFlying { isFreeFlying = false; return } // Esc
-        if event.keyCode == 53, isPickingProjectorPoint { onCancelProjectorPick?(); return } // Esc in projector pick
-        if event.keyCode == 53, isMeasuring { onMeasureEscape?(); return } // Esc in measure tool
-        if press(event) { return }
         let chars = event.charactersIgnoringModifiers?.lowercased()
         if chars == "h",
            event.modifierFlags.isDisjoint(with: [.command, .option, .control]),
@@ -1004,7 +1074,11 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         if chars == "z",
            event.modifierFlags.isDisjoint(with: [.command, .option, .control]) {
             if event.modifierFlags.contains(.shift) {
-                zoomExtents(animated: true)
+                if let onZoomExtents {
+                    onZoomExtents(true)
+                } else {
+                    zoomExtents(animated: true)
+                }
             } else {
                 resetView(animated: true)
             }
@@ -1052,22 +1126,31 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         removeMouseMovedMonitor()
+        if newWindow == nil {
+            SpaceMouseController.shared.unregister(viewport: self)
+            DualShockController.shared.unregister(viewport: self)
+        }
+        rig.usesSmoothKeyboardServo = (newWindow != nil)
         releaseInput()
         super.viewWillMove(toWindow: newWindow)
     }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        rig.usesSmoothKeyboardServo = (window != nil)
         guard let window else { return }
         window.acceptsMouseMovedEvents = true
         NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: window)
         installMouseMovedMonitor()
+        SpaceMouseController.shared.register(viewport: self)
+        DualShockController.shared.register(viewport: self)
     }
 
     private func installMouseMovedMonitor() {
         guard mouseMovedMonitor == nil else { return }
         mouseMovedMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
-            guard let self, let window = self.window, event.window === window, !self.isFreeFlying, self.drag == nil else {
+            guard !SpaceMouseController.shared.isCapActive,
+                  let self, let window = self.window, event.window === window, !self.isFreeFlying, self.drag == nil else {
                 return event
             }
             if event.timestamp > 0, abs(event.timestamp - self.lastHandledMouseMovedTimestamp) < 1e-6 {
@@ -1107,7 +1190,95 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         allowScrollMomentum = false
         isFreeFlying = false
         rig.keys = []
+        resetSpaceMouseInput()
+        if !(DualShockController.shared.allowBackgroundEvents && !(NSApp?.isActive ?? true)) {
+            resetDualShockInput()
+        }
         releaseCursor()
+    }
+
+    // MARK: - SpaceNavigator / SpaceMouse & DualShock 4 / DualSense Hooks
+
+    public func applySpaceMouseInput(axes: SpaceMouseAxes, shift: Bool, option: Bool) {
+        rig.updateSpaceMouse(axes: axes, fast: shift, orbitOverride: option)
+    }
+
+    public func resetSpaceMouseInput() {
+        guard !rig.spaceMouseAxes.isZero || rig.spaceMouseFast || rig.spaceMouseOrbitOverride else { return }
+        rig.updateSpaceMouse(axes: .zero, fast: false, orbitOverride: false)
+    }
+
+    public func applyDualShockInput(
+        analog: DualShockAnalogState,
+        layer: DualShockControlLayer,
+        speedGear: DualShockSpeedGear
+    ) {
+        rig.updateDualShock(analog: analog, layer: layer, speedGear: speedGear)
+        onDualShockSculptInput?(analog, layer, speedGear)
+    }
+
+    public func resetDualShockInput() {
+        if !rig.dualShockAnalog.isZero {
+            rig.updateDualShock(analog: .zero, layer: rig.dualShockLayer, speedGear: rig.dualShockSpeedGear)
+        }
+        onDualShockSculptInput?(.zero, rig.dualShockLayer, rig.dualShockSpeedGear)
+    }
+
+    public func handleDualShockTouchpadOneFinger(
+        delta: SIMD2<Float>,
+        layer: DualShockControlLayer,
+        speedGear: DualShockSpeedGear
+    ) {
+        if let onDualShockTouchpadOneFinger {
+            onDualShockTouchpadOneFinger(delta, layer, speedGear)
+        } else {
+            let mult = speedGear.multiplier
+            rig.enqueueFineOrbit(yaw: -delta.x * 1.6 * mult, pitch: delta.y * 1.2 * mult)
+        }
+    }
+
+    public func handleDualShockTouchpadTwoFingerY(
+        deltaY: Float,
+        layer: DualShockControlLayer,
+        speedGear: DualShockSpeedGear
+    ) {
+        if let onDualShockTouchpadTwoFingerY {
+            onDualShockTouchpadTwoFingerY(deltaY, layer, speedGear)
+        } else {
+            exposureOffset += deltaY * 2.2
+        }
+    }
+
+    public func handleDualShockAction(_ action: DualShockAction, layer: DualShockControlLayer) {
+        if let onDualShockAction {
+            onDualShockAction(action, layer)
+            return
+        }
+        guard layer != .scenicSculpt else { return }
+        switch action {
+        case .buttonSouthCross:
+            resetView(animated: true)
+        case .buttonEastCircle:
+            zoomExtents(animated: true)
+        default:
+            break
+        }
+    }
+
+    public func handleSpaceMouseLeftButton() {
+        if let onSpaceMouseLeftButton {
+            onSpaceMouseLeftButton()
+        } else {
+            resetView(animated: true)
+        }
+    }
+
+    public func handleSpaceMouseRightButton() {
+        if let onSpaceMouseRightButton {
+            onSpaceMouseRightButton()
+        } else {
+            zoomExtents(animated: true)
+        }
     }
 
     /// Hides the cursor and detaches it from the mouse: it cannot leave the view, the events still carry the deltas.
@@ -1126,7 +1297,9 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     private func releaseCursor() {
         guard cursorHides > 0 else { return }
         cursorHides -= 1
-        CGAssociateMouseAndMouseCursorPosition(1)
+        if !SpaceMouseController.shared.isCursorDissociated {
+            CGAssociateMouseAndMouseCursorPosition(1)
+        }
         NSCursor.unhide()
     }
 
@@ -1174,20 +1347,33 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         if camera.usesOrthographicProjection {
             let metresPerPoint = visibleHeight / Float(max(1, bounds.height))
             let dx = Float(point.x - bounds.midX) * metresPerPoint, dy = Float(point.y - bounds.midY) * metresPerPoint
+            let oldScale = camera.orthographicScale
+            let newScale = min(max(oldScale * Double(ratio), 0.01), 10_000.0)
+            let effectiveRatio = oldScale > 1e-9 ? Float(newScale / oldScale) : ratio
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0
-            camera.orthographicScale *= Double(ratio)
+            camera.orthographicScale = newScale
             SCNTransaction.commit()
-            let delta = (rig.pose.right * dx + rig.pose.up * dy) * (1 - ratio)
+            let delta = (rig.pose.right * dx + rig.pose.up * dy) * (1 - effectiveRatio)
             if simd_length_squared(delta) > 0 {
                 rig.pose.position += delta
             } else {
                 refreshMeasurementCamera()
                 setNeedsDisplay(bounds)
+                scheduleSyphonFallbackIfNeeded()
                 onPoseChange?(rig.pose.yaw, rig.pose.pitch, rig.speed)
             }
         } else {
-            if newGesture { zoomAnchor = hit(point) }
+            if newGesture {
+                if let h = hit(point) {
+                    zoomAnchor = h
+                } else if let scene = viewportScene, scene.model.splatCloud != nil {
+                    let b = scene.visibleBounds
+                    zoomAnchor = (b.min + b.max) * 0.5
+                } else {
+                    zoomAnchor = nil
+                }
+            }
             let pose = rig.pose
             let ray = ray(through: point)
             var next = pose
@@ -1213,7 +1399,19 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
 
     /// Orbit and pan centre for a drag or gesture: the point under the cursor, else the target. The target moves to its
     /// depth so the pan scale and the parallel switch follow what is under the hand.
+    /// For Gaussian Splats / Point Clouds, keep the orbit pivot anchored at the cloud's centre (or current panned target
+    /// at the cloud's depth) instead of picking noisy peripheral splats or far background planes.
     private func beginPivot(at point: CGPoint) {
+        if let scene = viewportScene, scene.model.splatCloud != nil {
+            let b = scene.visibleBounds
+            let cloudCenter = (b.min + b.max) * 0.5
+            let centerDepth = simd_dot(cloudCenter - rig.pose.position, rig.pose.forward)
+            if centerDepth > 0.05 {
+                rig.pose.distance = centerDepth
+            }
+            rig.pivot = nil
+            return
+        }
         guard let hit = hit(point) else { rig.pivot = nil; return }
         rig.pivot = hit
         rig.pose.distance = max(simd_dot(hit - rig.pose.position, rig.pose.forward), 1e-3)
@@ -1273,7 +1471,8 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         }
         // Pure-edge / 2D CAD plan fallback: intersect the ray with the model's mid-Z plane so zoom-to-cursor,
         // double-click recentre and orbit pivot work seamlessly when there are no faces under the cursor.
-        if let model = viewportScene?.model, (model.stats.faces == 0 || model.isPlanar2D), abs(direction.z) > 1e-5 {
+        // Disabled for Gaussian Splats / Point Clouds so clicking near the horizon never picks a far-away plane point.
+        if let model = viewportScene?.model, model.splatCloud == nil, (model.stats.faces == 0 || model.isPlanar2D), abs(direction.z) > 1e-5 {
             let planeZ = (bounds.min.z + bounds.max.z) * 0.5
             let t = (planeZ - from.z) / direction.z
             if t > 0, t <= reach {
@@ -1449,6 +1648,7 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
                 return
             }
             syphonServer = server
+            syphonActiveLock.withLock { $0 = true }
             if !syphonIsPrivateForTesting {
                 LiveVideoSourceManager.shared.setOwnSyphonServerUUID(server.serverUUID, excluded: true)
             }
@@ -1456,17 +1656,17 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
             setNeedsDisplay(bounds)
             publishSyphonFrameNow(waitUntilDone: false)
 
-            let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, self.syphonOutputEnabled, let srv = self.syphonServer else { return }
                     if srv.publishedFrameCount == 0 {
                         self.publishSyphonFrameNow(waitUntilDone: false)
-                    } else if srv.hasClients, CACurrentMediaTime() - self.lastOnScreenRenderTimestamp > 0.35 {
+                    } else if srv.hasClients, CACurrentMediaTime() - self.lastOnScreenRenderTimestamp > 0.85 {
                         _ = srv.republishLastFrame()
                     }
                 }
             }
-            timer.tolerance = 0.1
+            timer.tolerance = 0.25
             RunLoop.main.add(timer, forMode: .common)
             syphonKeepAliveTimer = timer
         } else {
@@ -1476,6 +1676,7 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
 
     /// Stops and retires the Syphon output server if running.
     public func stopSyphonOutput() {
+        syphonActiveLock.withLock { $0 = false }
         syphonFallbackWorkItem?.cancel()
         syphonFallbackWorkItem = nil
         syphonKeepAliveTimer?.invalidate()
@@ -1503,20 +1704,23 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         if renderDuration > 0 {
             FrameProfiler.shared.recordDuration(seconds: renderDuration, for: "render.scene")
         }
-        let sel = NSSelectorFromString("currentCommandBuffer")
-        if let obj = renderer as? NSObject,
-           obj.responds(to: sel),
-           let cb = obj.perform(sel)?.takeUnretainedValue() as? MTLCommandBuffer {
-            cb.addCompletedHandler { commandBuffer in
-                let gpuStart = commandBuffer.gpuStartTime
-                let gpuEnd = commandBuffer.gpuEndTime
-                if gpuEnd > gpuStart, gpuStart > 0 {
-                    FrameProfiler.shared.recordAsyncGPUDuration(seconds: gpuEnd - gpuStart)
+        if FrameProfiler.shared.isEnabled {
+            let sel = NSSelectorFromString("currentCommandBuffer")
+            if let obj = renderer as? NSObject,
+               obj.responds(to: sel),
+               let cb = obj.perform(sel)?.takeUnretainedValue() as? MTLCommandBuffer {
+                cb.addCompletedHandler { commandBuffer in
+                    let gpuStart = commandBuffer.gpuStartTime
+                    let gpuEnd = commandBuffer.gpuEndTime
+                    if gpuEnd > gpuStart, gpuStart > 0 {
+                        FrameProfiler.shared.recordAsyncGPUDuration(seconds: gpuEnd - gpuStart)
+                    }
                 }
             }
         }
         FrameProfiler.shared.frameEnd(totalSeconds: renderDuration, now: now)
 
+        guard syphonActiveLock.withLock({ $0 }) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.lastOnScreenRenderTimestamp = CACurrentMediaTime()

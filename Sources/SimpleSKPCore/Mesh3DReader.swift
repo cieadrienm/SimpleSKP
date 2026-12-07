@@ -307,7 +307,10 @@ public enum Mesh3DReader {
                 indices: acc.indices
             ))
             totalTriangles += acc.indices.count / 3
-            if !acc.boundarySegments.isEmpty {
+            let featEdges = extractFeatureEdges(positions: acc.positions, indices: acc.indices)
+            if !featEdges.isEmpty {
+                edgeSetsByLayer[key.layer, default: []].append(contentsOf: featEdges)
+            } else if !acc.boundarySegments.isEmpty {
                 edgeSetsByLayer[key.layer, default: []].append(contentsOf: acc.boundarySegments)
             }
         }
@@ -1136,10 +1139,12 @@ public enum Mesh3DReader {
                             }
                         } else if prim.kind == .polylist {
                             var offset = 0
-                            for vc in prim.vcounts where vc >= 3 {
-                                let step = vc * stride
+                            for vc in prim.vcounts {
+                                let step = max(0, vc) * stride
                                 guard offset + step <= prim.pValues.count else { break }
-                                emitPolygon(tupleSlice: prim.pValues[offset..<(offset + step)])
+                                if vc >= 3 {
+                                    emitPolygon(tupleSlice: prim.pValues[offset..<(offset + step)])
+                                }
                                 offset += step
                             }
                         } else if prim.kind == .polygons {
@@ -1665,42 +1670,72 @@ public enum Mesh3DReader {
     }
 
     /// Extracts boundary edges and sharp crease edges (> 24° dihedral angle) from a triangle mesh.
+    /// Keys edges by quantized 3D position so unshared-vertex meshes (FBX, Collada, PLY, OBJ) merge coplanar interior triangulation edges.
     static func extractFeatureEdges(positions: [SIMD3<Float>], indices: [UInt32]) -> [SIMD3<Float>] {
         let triCount = indices.count / 3
         guard triCount > 0, triCount <= 60_000 else { return [] }
-        var edgeNormals: [EdgeKey: SIMD3<Float>] = [:]
-        var sharpEdges: Set<EdgeKey> = []
+
+        struct QuantizedEdgeKey: Hashable {
+            let a: SIMD3<Int32>
+            let b: SIMD3<Int32>
+            static func quantize(_ p: SIMD3<Float>) -> SIMD3<Int32>? {
+                guard p.x.isFinite && p.y.isFinite && p.z.isFinite else { return nil }
+                let lim: Float = 2_000_000.0
+                let cx = min(max(p.x * 1000.0, -lim), lim)
+                let cy = min(max(p.y * 1000.0, -lim), lim)
+                let cz = min(max(p.z * 1000.0, -lim), lim)
+                return SIMD3<Int32>(Int32(cx.rounded()), Int32(cy.rounded()), Int32(cz.rounded()))
+            }
+            init?(_ p0: SIMD3<Float>, _ p1: SIMD3<Float>) {
+                guard let q0 = Self.quantize(p0), let q1 = Self.quantize(p1), q0 != q1 else { return nil }
+                if q0.x < q1.x || (q0.x == q1.x && (q0.y < q1.y || (q0.y == q1.y && q0.z <= q1.z))) {
+                    a = q0; b = q1
+                } else {
+                    a = q1; b = q0
+                }
+            }
+        }
+
+        struct EdgeRec {
+            var p0: SIMD3<Float>
+            var p1: SIMD3<Float>
+            var normal: SIMD3<Float>
+            var count: Int
+            var isSharp: Bool
+        }
+
+        var edgeMap: [QuantizedEdgeKey: EdgeRec] = [:]
+        edgeMap.reserveCapacity(min(triCount * 2, 65_536))
 
         var i = 0
         while i + 2 < indices.count {
-            let i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2]
-            let p0 = positions[Int(i0)], p1 = positions[Int(i1)], p2 = positions[Int(i2)]
+            let i0 = Int(indices[i]), i1 = Int(indices[i + 1]), i2 = Int(indices[i + 2])
+            guard i0 < positions.count, i1 < positions.count, i2 < positions.count else { i += 3; continue }
+            let p0 = positions[i0], p1 = positions[i1], p2 = positions[i2]
             let cross = simd_cross(p1 - p0, p2 - p0)
             let len = simd_length(cross)
-            let n = len > 1e-7 ? (cross / len) : SIMD3<Float>(0, 0, 1)
+            guard len > 1e-7 else { i += 3; continue }
+            let n = cross / len
 
-            for (u, v) in [(i0, i1), (i1, i2), (i2, i0)] where u != v {
-                let key = EdgeKey(u, v)
-                if let prevN = edgeNormals.removeValue(forKey: key) {
-                    if simd_dot(prevN, n) < 0.9135 {
-                        sharpEdges.insert(key)
+            for (pa, pb) in [(p0, p1), (p1, p2), (p2, p0)] {
+                guard let key = QuantizedEdgeKey(pa, pb) else { continue }
+                if var rec = edgeMap[key] {
+                    rec.count += 1
+                    if simd_dot(rec.normal, n) < 0.9135 {
+                        rec.isSharp = true
                     }
-                } else if !sharpEdges.contains(key) {
-                    edgeNormals[key] = n
+                    edgeMap[key] = rec
+                } else {
+                    edgeMap[key] = EdgeRec(p0: pa, p1: pb, normal: n, count: 1, isSharp: false)
                 }
             }
             i += 3
         }
 
         var segments: [SIMD3<Float>] = []
-        segments.reserveCapacity((edgeNormals.count + sharpEdges.count) * 2)
-        for key in edgeNormals.keys {
-            segments.append(positions[Int(key.a)])
-            segments.append(positions[Int(key.b)])
-        }
-        for key in sharpEdges {
-            segments.append(positions[Int(key.a)])
-            segments.append(positions[Int(key.b)])
+        for rec in edgeMap.values where rec.count == 1 || rec.isSharp {
+            segments.append(rec.p0)
+            segments.append(rec.p1)
         }
         return segments
     }

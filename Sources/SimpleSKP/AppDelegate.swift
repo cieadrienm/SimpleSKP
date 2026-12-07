@@ -38,8 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             // Leftovers of a crashed session; not in the CLI modes, whose models may still load textures from there.
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("SimpleSKP"))
-            Self.updater = SimpleUpdater()
+            let updater = SimpleUpdater()
+            updater.onRequestTerminate = { NSApp.terminate(nil) }
+            Self.updater = updater
             RemoteControlServer.shared.start()
+            SpaceMouseController.shared.start()
+            DualShockController.shared.start()
         }
     }
 
@@ -122,6 +126,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activeSKPDocument?.performRedo(sender)
     }
 
+    @objc func selectSpaceMouseMode(_ sender: NSMenuItem) {
+        let mode: SpaceMouseMode = sender.tag == 1 ? .cameraFly : .orbit
+        if let doc = activeSKPDocument {
+            doc.model.setSpaceMouseMode(mode)
+        } else {
+            Preferences.spaceMouseMode = mode
+        }
+    }
+
+    @objc func toggleSpaceMouseMode(_ sender: Any?) {
+        let next: SpaceMouseMode = Preferences.spaceMouseMode == .orbit ? .cameraFly : .orbit
+        if let doc = activeSKPDocument {
+            doc.model.setSpaceMouseMode(next)
+        } else {
+            Preferences.spaceMouseMode = next
+        }
+    }
+
+    @objc func selectDualShockLayer(_ sender: NSMenuItem) {
+        let layer: DualShockControlLayer
+        switch sender.tag {
+        case 1: layer = .cameraFly
+        case 2: layer = .scenicSculpt
+        default: layer = .cameraOrbit
+        }
+        if let doc = activeSKPDocument {
+            doc.model.setDualShockLayer(layer)
+        } else {
+            DualShockController.shared.setControlLayer(layer)
+        }
+    }
+
+    @objc func cycleDualShockLayer(_ sender: Any?) {
+        if let doc = activeSKPDocument {
+            doc.model.cycleDualShockLayer()
+        } else {
+            DualShockController.shared.cycleControlLayer()
+        }
+    }
+
+    @objc func selectDualShockSpeedGear(_ sender: NSMenuItem) {
+        let gear = DualShockSpeedGear(rawValue: sender.tag) ?? .normal
+        if let doc = activeSKPDocument {
+            doc.model.setDualShockSpeedGear(gear)
+        } else {
+            Preferences.dualShockSpeedGear = gear
+        }
+    }
+
+    @objc func toggleDualShockHUDHelp(_ sender: Any?) {
+        if let doc = activeSKPDocument {
+            doc.model.toggleDualShockHUDHelp()
+        } else {
+            DualShockController.shared.isHUDHelpVisible.toggle()
+        }
+    }
+
+    @objc func toggleDualShockBackground(_ sender: Any?) {
+        let next = !Preferences.dualShockAllowBackground
+        if let doc = activeSKPDocument {
+            doc.model.setDualShockAllowBackground(next)
+        } else {
+            Preferences.dualShockAllowBackground = next
+        }
+    }
+
+    @objc func toggleDualShockDarkStageLED(_ sender: Any?) {
+        let next = !Preferences.dualShockDarkStageLED
+        if let doc = activeSKPDocument {
+            doc.model.setDualShockDarkStageLED(next)
+        } else {
+            Preferences.dualShockDarkStageLED = next
+        }
+    }
+
+    @objc func toggleDualShockHaptics(_ sender: Any?) {
+        let next = !Preferences.dualShockHapticsEnabled
+        if let doc = activeSKPDocument {
+            doc.model.setDualShockHapticsEnabled(next)
+        } else {
+            Preferences.dualShockHapticsEnabled = next
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(performUndo(_:)):
@@ -132,6 +220,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let doc = activeSKPDocument else { return false }
             item.title = doc.model.redoMenuTitle
             return doc.model.canRedo
+        case #selector(selectSpaceMouseMode(_:)):
+            let targetMode: SpaceMouseMode = item.tag == 1 ? .cameraFly : .orbit
+            item.state = Preferences.spaceMouseMode == targetMode ? .on : .off
+            return true
+        case #selector(toggleSpaceMouseMode(_:)):
+            return true
+        case #selector(selectDualShockLayer(_:)):
+            let targetLayer: DualShockControlLayer
+            switch item.tag {
+            case 1: targetLayer = .cameraFly
+            case 2: targetLayer = .scenicSculpt
+            default: targetLayer = .cameraOrbit
+            }
+            item.state = DualShockController.shared.activeLayer == targetLayer ? .on : .off
+            return true
+        case #selector(selectDualShockSpeedGear(_:)):
+            let targetGear = DualShockSpeedGear(rawValue: item.tag) ?? .normal
+            item.state = DualShockController.shared.speedGear == targetGear ? .on : .off
+            return true
+        case #selector(toggleDualShockHUDHelp(_:)):
+            item.state = DualShockController.shared.isHUDHelpVisible ? .on : .off
+            return true
+        case #selector(toggleDualShockBackground(_:)):
+            item.state = Preferences.dualShockAllowBackground ? .on : .off
+            return true
+        case #selector(toggleDualShockDarkStageLED(_:)):
+            item.state = Preferences.dualShockDarkStageLED ? .on : .off
+            return true
+        case #selector(toggleDualShockHaptics(_:)):
+            item.state = Preferences.dualShockHapticsEnabled ? .on : .off
+            return true
         default:
             return true
         }
