@@ -553,4 +553,32 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(eSnap?.kind, .edge)
         XCTAssertEqual(simd_distance(eSnap?.position ?? .zero, SIMD3(4.2, -5, 0)), 0, accuracy: 1e-2)
     }
+
+    func testHKeyTriggersEyeHeightIn3DModeAndHideLayerInCADMode() {
+        let (view3D, _) = presented()
+        var eyeHeightCount = 0
+        var hideLayerCount = 0
+        view3D.onEyeHeightView = { eyeHeightCount += 1 }
+        view3D.onHideSelectedLayer = { hideLayerCount += 1 }
+        view3D.keyDown(with: key(4, "h"))
+        XCTAssertEqual(eyeHeightCount, 1, "Unmodified H in 3D mode must trigger eye-height view")
+        XCTAssertEqual(hideLayerCount, 0)
+
+        var cad = SyntheticModel.cube()
+        cad.fileInfo = SKPFileInfo(
+            url: URL(fileURLWithPath: "/tmp/plan.dxf"),
+            fileSize: 0,
+            version: "DXF",
+            versionLabel: "AutoCAD DXF",
+            thumbnailPNG: nil
+        )
+        let (viewCAD, _) = presented(cad)
+        var cadEyeCount = 0
+        var cadHideCount = 0
+        viewCAD.onEyeHeightView = { cadEyeCount += 1 }
+        viewCAD.onHideSelectedLayer = { cadHideCount += 1 }
+        viewCAD.keyDown(with: key(4, "h"))
+        XCTAssertEqual(cadEyeCount, 0)
+        XCTAssertEqual(cadHideCount, 1, "Unmodified H in CAD mode must trigger hideSelectedLayer")
+    }
 }

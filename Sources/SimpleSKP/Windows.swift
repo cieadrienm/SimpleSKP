@@ -223,7 +223,11 @@ final class FrameProfilerWindowController: NSObject, NSWindowDelegate, NSTableVi
         guard refreshTimer == nil else { return }
         let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.refresh()
+                guard let self, self.panel?.isVisible == true else {
+                    self?.stopTimerAndRestoreIfNeeded()
+                    return
+                }
+                self.refresh()
             }
         }
         RunLoop.main.add(timer, forMode: .common)

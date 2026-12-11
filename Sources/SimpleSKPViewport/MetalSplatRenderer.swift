@@ -86,10 +86,13 @@ final class MetalSplatRenderer: NSObject, SCNNodeRendererDelegate, @unchecked Se
 
     // Sorting scratch buffers (reused across sorts to avoid allocations)
     private let sortQueue = DispatchQueue(label: "com.cieadrienm.SimpleSKP.splatSort", qos: .userInteractive)
+    /// Invoked on the main queue when an asynchronous back-to-front sort finishes so on-demand (`rendersContinuously = false`) viewports redraw the freshly sorted frame.
+    var onSortCompleted: (() -> Void)?
     private var hasValidSort: Bool = false
     private var isSortingAsync: Bool = false
     private var sortGeneration: UInt64 = 0
     private var lastSortDispatchTime: CFAbsoluteTime = 0
+    private var deferredSortWorkItem: DispatchWorkItem?
     private var lastCameraMoveTime: CFAbsoluteTime = 0
     private var lastFrameCamPos = SIMD3<Float>(repeating: .nan)
     private var lastFrameCamFwd = SIMD3<Float>(repeating: .nan)
@@ -344,10 +347,7 @@ final class MetalSplatRenderer: NSObject, SCNNodeRendererDelegate, @unchecked Se
         // Enforce >= 160 ms cooldown between async sorts across our 6-slot ring buffer so a slot is
         // never overwritten within ~960 ms of its last GPU submission (prevents CPU/GPU write hazards).
         let now = CFAbsoluteTimeGetCurrent()
-        if (now - lastSortDispatchTime) < 0.16 {
-            return
-        }
-
+        let elapsed = now - lastSortDispatchTime
         let modelDiag = max(0.1, simd_length(boundsMax - boundsMin))
         let posDelta = simd_distance(cameraPos, lastSortedCamPos)
         let dirDot = simd_clamp(simd_dot(cameraForward, lastSortedCamFwd), -1.0, 1.0)
@@ -355,6 +355,29 @@ final class MetalSplatRenderer: NSObject, SCNNodeRendererDelegate, @unchecked Se
         if posDelta < modelDiag * 0.004 && dirDot > 0.99965 {
             return
         }
+
+        if elapsed < 0.16 {
+            // Schedule a single trailing redraw once cooldown expires so the final resting frame is accurately sorted even with `rendersContinuously = false`.
+            if deferredSortWorkItem == nil {
+                let gen = sortGeneration
+                let delay = max(0.01, 0.165 - elapsed)
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.renderLock.lock()
+                    self.deferredSortWorkItem = nil
+                    let valid = (self.sortGeneration == gen)
+                    let cb = self.onSortCompleted
+                    self.renderLock.unlock()
+                    if valid { cb?() }
+                }
+                deferredSortWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            }
+            return
+        }
+
+        deferredSortWorkItem?.cancel()
+        deferredSortWorkItem = nil
 
         let nextSlot = (activeIndexBufferSlot + 1) % indexBuffers.count
         let targetBuffer = indexBuffers[nextSlot]
@@ -368,11 +391,16 @@ final class MetalSplatRenderer: NSObject, SCNNodeRendererDelegate, @unchecked Se
             guard let self else { return }
             self.performSort(cameraPos: cameraPos, cameraForward: cameraForward, targetBuffer: targetBuffer)
             self.renderLock.lock()
-            if self.sortGeneration == gen {
+            let updated = (self.sortGeneration == gen)
+            if updated {
                 self.activeIndexBufferSlot = nextSlot
             }
+            let cb = self.onSortCompleted
             self.isSortingAsync = false
             self.renderLock.unlock()
+            if updated, let cb {
+                DispatchQueue.main.async { cb() }
+            }
         }
     }
 
@@ -622,7 +650,7 @@ final class MetalSplatRenderer: NSObject, SCNNodeRendererDelegate, @unchecked Se
 
     // MARK: - Embedded Metal Shader (`MetalSplatter` 3DGS EWA + SH0..SH3 + Point Cloud Surfels)
 
-    private static let metalShaderSource = #"""
+    static let metalShaderSource = #"""
     #include <metal_stdlib>
     using namespace metal;
 
@@ -961,7 +989,7 @@ final class MetalSplatRenderer: NSObject, SCNNodeRendererDelegate, @unchecked Se
                     projData.read(uint2(2u, pi), 0),
                     projData.read(uint2(3u, pi), 0)
                 );
-                float4 clip = vp * float4(modelPos, 1.0f);
+                float4 clip = vp * float4(worldModelPos, 1.0f);
                 if (clip.w <= 0.15f) { continue; }
                 float u = (clip.x / clip.w) * 0.5f + 0.5f;
                 float v = 0.5f - (clip.y / clip.w) * 0.5f;

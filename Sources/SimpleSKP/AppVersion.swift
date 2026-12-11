@@ -4,7 +4,7 @@ import SimpleSKPCore
 /// Version, build number, and build date reported by SimpleSKP (status bar, About window, `--version`).
 /// Stamped into the bundle's `Info.plist` by `Scripts/bundle.sh`.
 struct AppVersion: Equatable, CustomStringConvertible, Sendable {
-    static let defaultVersion = "1.6.0"
+    static let defaultVersion = "1.6.1"
     static let bundleIdentifier = "net.cieadrienm.simpleskp"
 
     let version: String

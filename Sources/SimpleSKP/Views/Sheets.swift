@@ -25,21 +25,21 @@ struct AboutView: View {
     private static var features: [(icon: String, title: String, subtitle: String)] {
         [
             ("cube.transparent",
-             L("Lecture directe 3D, CAD, Splats & Projets .sskp", "Direct 3D, CAD, Splats & .sskp Projects"),
-             L("Ouverture asynchrone SketchUp (.skp), AutoCAD (.dwg/.dxf), Collada (.dae), OBJ, FBX, glTF/GLB (.glb/.gltf), Gaussian Splats (.ply/.splat/.spz), nuages de points et projets scénographiques (.sskp) accélérés par Metal.",
-               "Asynchronous SketchUp (.skp), AutoCAD (.dwg/.dxf), Collada (.dae), OBJ, FBX, glTF/GLB (.glb/.gltf), Gaussian Splats (.ply/.splat/.spz), point clouds, and scenography projects (.sskp) with Metal GPU acceleration.")),
-            ("sun.max.trianglebadge.exclamationmark",
-             L("Rendu architectural doux", "Soft architectural rendering"),
-             L("Matériaux PBR, soleil orientable à cascades d'ombres, contre-jour céleste et styles Maquette / Rayons X.",
-               "PBR materials, orientable sun with cascaded shadows, sky fill light, and Clay / X-Ray styles.")),
+             L("3D, CAD, Splats & Projets .sskp", "3D, CAD, Splats & .sskp Projects"),
+             L("Lecture directe SketchUp, AutoCAD (.dwg/.dxf), glTF/GLB, FBX, Collada, OBJ et 3D Gaussian Splats (.ply/.splat/.spz) accélérés par Metal.",
+               "Direct SketchUp, AutoCAD (.dwg/.dxf), glTF/GLB, FBX, Collada, OBJ, and Metal-accelerated 3D Gaussian Splats (.ply/.splat/.spz).")),
+            ("videoprojector.fill",
+             L("Scénographie 16 slots & Rendu PBR", "16-Slot Scenography & PBR"),
+             L("Vidéoprojecteurs (Syphon/NDI, Soft-Edge, heatmap), lumières RGBW, Art-Net 4, Millumin, plans de coupe et styles PBR / Blanc / Rayons X.",
+               "Video projectors (Syphon/NDI, Soft-Edge, heatmap), RGBW stage lights, Art-Net 4, Millumin cues, section planes, and PBR / Clay / X-Ray.")),
             ("move.3d",
-             L("4 modes de navigation", "4 navigation modes"),
-             L("Orbite avec inertie, éditeur de jeu (clic droit + ZQSD), gestes trackpad, vol libre et Z / ⇧Z.",
-               "Inertial orbit, game editor (right-click + WASD), trackpad gestures, free fly, and Z / ⇧Z.")),
+             L("Navigation C² 120 Hz & Périphériques", "120 Hz C² Navigation & Hardware"),
+             L("Orbite, vol libre, SpaceNavigator / SpaceMouse sans pilote et manette PS4 / DualSense Mode 2 (0 % CPU au repos).",
+               "Orbit, free fly, driverless SpaceNavigator / SpaceMouse, and PS4 / DualSense Mode 2 controller (0% idle CPU).")),
             ("square.3.layers.3d",
-             L("Scènes, calques & capture", "Scenes, layers & capture"),
-             L("Passage de scène en scène, filtrage et mode solo des calques, copie et export PNG haute résolution.",
-               "Scene stepping, layer filtering and solo mode, clipboard copy and high-resolution PNG export.")),
+             L("Scènes, mesures, PDF & MCP", "Scenes, Measure, PDF & MCP"),
+             L("Scènes, filtrage/Solo des calques, règle magnétique (⌘D), export PNG & PDF vectoriel, OSCScore et 12 outils MCP.",
+               "Scenes, layer filter/Solo, snapping ruler (⌘D), PNG & vector PDF export, OSCScore discovery, and 12 MCP tools.")),
         ]
     }
 
@@ -115,9 +115,9 @@ struct AboutView: View {
 
             Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)
 
-            // Points forts (2x2 grid)
+            // POINTS FORTS (2x2 grid, G60)
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(L("Points forts", "Highlights"))
+                SectionHeader(L("POINTS FORTS", "HIGHLIGHTS"))
                 Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 10) {
                     GridRow {
                         featureCard(Self.features[0])
@@ -182,22 +182,6 @@ struct AboutView: View {
                         .buttonStyle(.plain)
                         .onHover { hoverWebsite = $0 }
                         .help(L("Ouvrir https://adrien-m.net dans le navigateur", "Open https://adrien-m.net in browser"))
-
-                        if hiddenFeatures {
-                            Text("hiddenFeatures")
-                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(Theme.alive.swiftUI)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    Capsule()
-                                        .fill(Theme.alive.swiftUI.opacity(0.16))
-                                        .overlay(
-                                            Capsule()
-                                                .strokeBorder(Theme.alive.swiftUI.opacity(0.45), lineWidth: 1)
-                                        )
-                                )
-                        }
                     }
 
                     Text(L("SDK C SketchUp (Trimble) embarqué sous licence SDK SketchUp · Code SimpleSKP sous licence GPL v3.",
@@ -266,6 +250,7 @@ struct AboutView: View {
                 Text(item.title)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(Theme.text.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(item.subtitle)
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.textDim.swiftUI)
@@ -311,8 +296,8 @@ struct ShortcutsView: View {
                 ("⌥⌘L", L("Éclairage Soleil / Ponctuel", "Sun / Point lighting")),
                 ("⌥⌘A", L("Occlusion ambiante SSAO", "Ambient occlusion SSAO")),
                 ("Z / ⇧Z", L("Vue initiale / Zoom étendu sur le modèle", "Initial view / Zoom extents to fit model")),
-                ("H", L("Vue humaine (hauteur d'œil 1,70 m)", "Eye-height view (1.70 m)")),
-                ("⌘D", L("Outil de mesure avec magnétisme (Points / Milieux / Arêtes)", "Measure tool with snapping (Points / Midpoints / Edges)")),
+                ("H", L("Vue humaine 1,70 m (3D) · Masquer calque (CAD)", "Eye-height 1.70 m (3D) · Hide layer (CAD)")),
+                ("⌘D", L("Outil de mesure magnétique (Points / Milieux / Arêtes)", "Snapping measure tool (Points / Midpoints / Edges)")),
                 ("⌥⌘F", L("Mode vol libre (Échap pour sortir)", "Free fly mode (Esc to exit)")),
                 ("⌘[ / ⌘]", L("Scène précédente / suivante (⇧ : 10× plus lent)", "Previous / next scene (⇧: 10× slower)")),
                 ("⌘, · ⌘? · ⌘/", L("Réglages · Guide d'utilisation · Raccourcis", "Settings · User guide · Shortcuts")),
@@ -369,13 +354,13 @@ struct ShortcutsView: View {
             Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)
             ScrollView {
                 HStack(alignment: .top, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 11) {
                         groupColumn(allGroups[0])
                         groupColumn(allGroups[1])
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 11) {
                         groupColumn(allGroups[2])
                         groupColumn(allGroups[3])
                         groupColumn(allGroups[4])
@@ -383,25 +368,25 @@ struct ShortcutsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .frame(maxHeight: 620)
+            .frame(maxHeight: 680)
         }
-        .padding(20)
-        .frame(width: 840)
+        .padding(18)
+        .frame(width: 860)
         .background(Theme.panel.swiftUI)
     }
 
     private func groupColumn(_ group: (String, [(String, String)])) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 3.5) {
             SectionHeader(group.0)
             ForEach(group.1, id: \.0) { key, label in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(key)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(Theme.accent.swiftUI)
-                        .frame(width: 126, alignment: .leading)
+                        .frame(width: 122, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(label)
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(Theme.textDim.swiftUI)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -419,6 +404,7 @@ struct HelpView: View {
         case overview
         case navigation
         case rendering
+        case scenography
         case scenesAndLayers
         case oscAndMCP
         case sdkAndFiles
@@ -430,6 +416,7 @@ struct HelpView: View {
             case .overview: return L("Vue d'ensemble", "Overview")
             case .navigation: return L("Navigation & Caméra", "Navigation & Camera")
             case .rendering: return L("Rendu & Éclairage", "Rendering & Lighting")
+            case .scenography: return L("Scénographie, VP & Splats", "Scenography, VPs & Splats")
             case .scenesAndLayers: return L("Scènes & Calques", "Scenes & Layers")
             case .oscAndMCP: return L("OSC, OSCScore & MCP", "OSC, OSCScore & MCP")
             case .sdkAndFiles: return L("SDK & Fichiers", "SDK & Files")
@@ -441,6 +428,7 @@ struct HelpView: View {
             case .overview: return "cube"
             case .navigation: return "move.3d"
             case .rendering: return "sun.max"
+            case .scenography: return "videoprojector"
             case .scenesAndLayers: return "square.3.layers.3d"
             case .oscAndMCP: return "dot.radiowaves.left.and.right"
             case .sdkAndFiles: return "shippingbox"
@@ -537,7 +525,7 @@ struct HelpView: View {
             .padding(.vertical, 10)
             .background(Theme.header.swiftUI)
         }
-        .frame(width: 760, height: 520)
+        .frame(width: 780, height: 580)
         .background(Theme.panel.swiftUI)
     }
 
@@ -603,6 +591,20 @@ struct HelpView: View {
             bullet(L("Importance SSAO, Grille & Couleur du fond", "SSAO strength, Grid & Background color"),
                    L("Ajuster l'importance de l'occlusion ambiante SSAO (0 % à 200 %, ⌥⌘A), afficher la grille et les axes XYZ (⌥⌘G), et choisir le fond parmi Ciel architectural, Studio sombre, Papier chaud ou toute couleur personnalisée.",
                      "Adjust SSAO ambient occlusion strength (0% to 200%, ⌥⌘A), toggle the ground grid and XYZ axes (⌥⌘G), and pick the backdrop from Architectural Sky, Dark Studio, Warm Paper, or any custom color."))
+
+        case .scenography:
+            heading(L("Scénographie 16 slots, Coupes & 3D Gaussian Splats", "16-Slot Scenography, Sections & 3D Gaussian Splats"))
+            paragraph(L("SimpleSKP intègre un moteur optique GPU à 16 slots simultanés (vidéoprojecteurs & lumières de scène), des plans de coupe architecturaux et l'édition directe des 3D Gaussian Splats :",
+                        "SimpleSKP includes a 16-slot simultaneous GPU optical engine (video projectors & stage lights), architectural section planes, and live 3D Gaussian Splat editing:"))
+            bullet(L("Vidéoprojecteurs & Lumières (⌥⌘I)", "Video Projectors & Stage Lights (⌥⌘I)"),
+                   L("Simulation optique complète (Optoma, Panasonic, Epson, Lens Shift, Throw Ratio, définition mm/px, Soft-Edge Blending, carte de recouvrement 0 / 1 / 2+, flux Syphon/NDI), lumières RGB/RGBW analytiques (OFL), Art-Net 4 (UDP 6454) et import de conduite Millumin (.millumin).",
+                     "Full optical simulation (Optoma, Panasonic, Epson, Lens Shift, Throw Ratio, mm/px pitch, Soft-Edge Blending, 0 / 1 / 2+ overlap heatmap, Syphon/NDI feeds), analytical RGB/RGBW stage lights (OFL), Art-Net 4 (UDP 6454), and Millumin cue import (.millumin)."))
+            bullet(L("Plans de coupe & Export PDF vectoriel (⌥⌘E)", "Section Planes & Vector PDF Export (⌥⌘E)"),
+                   L("Découper la maquette ou un Gaussian Splat selon X, Y ou Z (avec inversion), mesurer au magnétisme (⌘D) et exporter en PDF vectoriel 100 % natif incluant frustums VP et cote active.",
+                     "Slice meshes or Gaussian Splats along X, Y, or Z (with inversion), measure with snapping (⌘D), and export 100% native vector PDF including VP frustums and active measurements."))
+            bullet(L("Recadrage, rotation & sauvegarde 3DGS (.ply / .splat / .spz)", "3DGS Crop, Orientation & Save (.ply / .splat / .spz)"),
+                   L("Lorsqu'un Gaussian Splat ou nuage de points est ouvert, le bouton Recadrer permet un recadrage sphère ou boîte en temps réel, une orientation RX/RY/RZ avec Auto-horizon PCA et un export sans perte dans le format d'origine.",
+                     "When a Gaussian Splat or point cloud is open, the Crop inspector provides live sphere/box cropping, RX/RY/RZ rotation with PCA Auto-Level, and lossless export back to the original format."))
 
         case .scenesAndLayers:
             heading(L("Scènes, calques et inspecteur de modèle", "Scenes, layers and model inspector"))
@@ -796,7 +798,7 @@ struct SettingsView: View {
                 .frame(width: 190)
                 .onChange(of: spaceMouseMode) { _, value in Preferences.spaceMouseMode = value }
             }
-            FieldRow(label: L("Allure manette PS4", "PS4 controller speed"), width: 150) {
+            FieldRow(label: L("Allure PS4 / PS5", "PS4 / PS5 speed"), width: 150) {
                 Picker("", selection: $dualShockSpeedGear) {
                     Text("Cine").tag(DualShockSpeedGear.velvet)
                     Text("Normal").tag(DualShockSpeedGear.normal)
@@ -809,7 +811,7 @@ struct SettingsView: View {
             }
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
                 GridRow {
-                    Toggle(L("Manette PS4 en arrière-plan", "PS4 controller in background"), isOn: $dualShockAllowBackground)
+                    Toggle(L("Manette PS4 / PS5 en arrière-plan", "PS4 / PS5 controller in background"), isOn: $dualShockAllowBackground)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.text.swiftUI)
@@ -919,16 +921,22 @@ struct SettingsView: View {
             Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)
 
             SectionHeader(L("OSC, OSCScore & MCP", "OSC, OSCScore & MCP"))
-            HStack(spacing: 12) {
-                Toggle(L("Retour OSC vers OSCScore (:\(Preferences.oscOutPort))", "OSC feedback to OSCScore (:\(Preferences.oscOutPort))"), isOn: $oscFeedbackEnabled)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.text.swiftUI)
-                    .onChange(of: oscFeedbackEnabled) { _, value in Preferences.oscFeedbackEnabled = value }
-                Spacer()
-                Text("OSC UDP :\(RemoteControlServer.shared.oscInPort) · HTTP/OSCQuery :\(RemoteControlServer.shared.httpPort)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(Theme.textDim.swiftUI)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(
+                    L("Retour OSC vers OSCScore (:\(String(Preferences.oscOutPort)))",
+                      "OSC feedback to OSCScore (:\(String(Preferences.oscOutPort)))"),
+                    isOn: $oscFeedbackEnabled
+                )
+                .toggleStyle(.checkbox)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.text.swiftUI)
+                .onChange(of: oscFeedbackEnabled) { _, value in Preferences.oscFeedbackEnabled = value }
+
+                HStack(spacing: 8) {
+                    Chip(text: "OSC UDP :\(String(RemoteControlServer.shared.oscInPort))", tint: Theme.osc.swiftUI)
+                    Chip(text: "HTTP / OSCQuery / MCP :\(String(RemoteControlServer.shared.httpPort))", tint: Theme.tcp.swiftUI)
+                    Spacer(minLength: 0)
+                }
             }
 
             Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)

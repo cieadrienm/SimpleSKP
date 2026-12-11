@@ -285,7 +285,7 @@ public enum SplatExportError: LocalizedError {
         case .unsupportedFormat(let ext):
             return L("Export non pris en charge pour le format .\(ext).", "Export is not supported for .\(ext) format.")
         case .emptyResult:
-            return L("Le recadrage ne conserve aucun splat. Agrandissez la zone ou décochez « Inverser ».",
+            return L("Le recadrage ne conserve aucun splat. Agrandir la zone ou décocher « Inverser ».",
                      "The crop volume contains 0 splats. Enlarge the volume or disable Invert.")
         case .unreadableSource(let url):
             return L("Impossible de relire le fichier source \(url.lastPathComponent).",

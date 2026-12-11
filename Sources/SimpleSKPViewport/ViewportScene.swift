@@ -509,6 +509,9 @@ public final class ViewportScene: @unchecked Sendable {
             let renderer = MetalSplatRenderer(cloud: cloud, boundsMin: model.boundsMin, boundsMax: model.boundsMax)
             renderer.shadingStyle = shadingStyle
             renderer.isHiddenLayer = hiddenLayers.contains(0)
+            renderer.onSortCompleted = { [weak self] in
+                self?.onNeedRedraw?()
+            }
             let sNode = SCNNode()
             sNode.name = "splatCloud"
             let pad = SIMD3<Float>(repeating: max(10.0, simd_length(model.boundsMax - model.boundsMin)))
@@ -1322,14 +1325,26 @@ public final class ViewportScene: @unchecked Sendable {
         guard let cloud = model.splatCloud, cloud.count > 0, !hiddenLayers.contains(0) else {
             return nil
         }
+        let edit = splatRenderer?.editState ?? SplatEditState()
+        let hasRot = edit.hasRotation
+        let rZUp = edit.rotationMatrix3x3
+        let rInv = rZUp.transpose
+        let pivot = edit.rotationPivot
+        let localFrom = hasRot ? (rInv * (from - pivot) + pivot) : from
+        let localDir = hasRot ? simd_normalize(rInv * direction) : direction
+
+        let clip = activeClipPlane
+        let hasClip = simd_length_squared(SIMD3<Float>(clip.x, clip.y, clip.z)) > 0.25
+        let clipNormal = SIMD3<Float>(clip.x, clip.y, clip.z)
+
         let perspUnitScale = 2.0 * tanHalfFOV / max(1.0, viewportHeight)
         let baseRadius = max(cloud.defaultPointRadius * 2.5, 0.005)
         let maxTol = max(baseRadius, (orthoMetresPerPoint ?? (reach * perspUnitScale)) * screenRadiusPoints)
         let tolVec = SIMD3<Float>(repeating: maxTol)
 
         guard Self.rayIntersectsAABB(
-            origin: from,
-            direction: direction,
+            origin: localFrom,
+            direction: localDir,
             maxT: reach + maxTol,
             min: model.boundsMin - tolVec,
             max: model.boundsMax + tolVec
@@ -1344,8 +1359,8 @@ public final class ViewportScene: @unchecked Sendable {
             guard let sPtr = splatBuf.baseAddress else { return }
             for block in cloud.subBlocks {
                 guard Self.rayIntersectsAABB(
-                    origin: from,
-                    direction: direction,
+                    origin: localFrom,
+                    direction: localDir,
                     maxT: min(reach, bestScore) + maxTol,
                     min: block.boundsMin - tolVec,
                     max: block.boundsMax + tolVec
@@ -1356,20 +1371,23 @@ public final class ViewportScene: @unchecked Sendable {
                     let s = sPtr[idx]
                     // Ignore nearly invisible Gaussian splats when picking
                     if s.colorA < 0.05 { continue }
-                    let p = s.position
-                    let rel = p - from
-                    let z = simd_dot(rel, direction)
+                    let pLocal = s.position
+                    let rel = pLocal - localFrom
+                    let z = simd_dot(rel, localDir)
                     guard z > 0 && z <= reach else { continue }
                     let mpp = max(orthoMetresPerPoint ?? (z * perspUnitScale), 1e-5)
                     let radiusTol = max(baseRadius, mpp * screenRadiusPoints)
-                    let perp = rel - direction * z
+                    let perp = rel - localDir * z
                     let distSq = simd_length_squared(perp)
                     guard distSq <= radiusTol * radiusTol else { continue }
+                    let pWorld = hasRot ? (rZUp * (pLocal - pivot) + pivot) : pLocal
+                    if edit.cropShape != .none, !edit.keeps(rotatedPosition: pWorld) { continue }
+                    if hasClip, simd_dot(pWorld, clipNormal) > clip.w { continue }
                     let dist = sqrt(distSq)
                     let score = z + (dist / radiusTol) * (mpp * 4.0)
                     if score < bestScore {
                         bestScore = score
-                        bestPos = p
+                        bestPos = pWorld
                     }
                 }
             }

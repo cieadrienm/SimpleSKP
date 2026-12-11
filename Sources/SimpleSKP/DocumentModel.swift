@@ -625,6 +625,9 @@ final class DocumentModel {
         viewport.onHideSelectedLayer = { [weak self] in
             self?.hideSelectedLayer()
         }
+        viewport.onEyeHeightView = { [weak self] in
+            self?.setCameraEyeHeight(1.70)
+        }
         viewport.onMeasureHover = { [weak self] snap, shift in
             self?.handleMeasureHover(snap, shiftLocked: shift)
         }

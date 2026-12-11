@@ -1,5 +1,15 @@
 # Changelog — SimpleSKP
 
+## 1.6.1 — 2026-12-11
+- **Corrections 3D Gaussian Splats, raycasting & projection** :
+  - Projection des vidéoprojecteurs et lumières de scène alignée sur la géométrie **tournée** (`worldModelPos`) dans `MetalSplatRenderer`.
+  - Redessin garanti après fin de tri asynchrone (et tri de fin de course après refroidissement 160 ms) sous `rendersContinuously = false`, garantissant une dernière trame au repos parfaitement triée à `0 %` CPU.
+  - Prise en compte du recadrage sphère/boîte, de la rotation `SplatEditState` et du plan de coupe `activeClipPlane` lors du raycasting 3DGS (`⌘D`, placement VP, double-clic recentrage).
+- **Navigation, interface & conformité SimpleFamily** :
+  - Raccourci `H` opérationnel en mode 3D pour la vue à hauteur d'œil `1,70 m` (tout en conservant le masquage de calque sur les plans AutoCAD).
+  - Correction du formatage des numéros de port (`:9150` / `:17950` sans séparateur de milliers en français) dans *Réglages* et la barre d'état.
+  - Fenêtres *À propos* (titres non tronqués, `POINTS FORTS` actualisés 1.6), *Raccourcis* (toutes les lignes visibles sans troncature), *Guide* (nouvelle section *Scénographie, VP & Splats* et hauteur ajustée), *Réglages* (PS4/PS5 harmonisé), `Theme.swift` (`G51`), garde de visibilité sur le timer du profileur (`Windows.swift`) et formulation impersonnelle (`G55`).
+
 ## 1.6.0 — 2026-12-07
 - **Édition, recadrage & export 3D Gaussian Splats (`.ply` SH0–SH3)** :
   - Inspecteur dédié d'édition de splats (`SplatEditInspectorView`, `SplatTransformAndCrop`) : recadrage interactif 3D, translation/rotation/échelle avec rotation exacte des harmoniques sphériques SH1–SH3, filtrage des flotteurs et export `.ply` binaire.

@@ -39,7 +39,7 @@ struct StatusBar: View {
                 Divider().frame(height: 12)
             }
             if RemoteControlServer.shared.isOSCListening {
-                Text("OSC :\(RemoteControlServer.shared.oscInPort)")
+                Text("OSC :\(String(RemoteControlServer.shared.oscInPort))")
                     .foregroundStyle(Theme.textDim.swiftUI)
                     .help(L("Serveur OSC actif (UDP :\(RemoteControlServer.shared.oscInPort)) · OSCQuery & MCP (TCP :\(RemoteControlServer.shared.httpPort))",
                             "OSC server active (UDP :\(RemoteControlServer.shared.oscInPort)) · OSCQuery & MCP (TCP :\(RemoteControlServer.shared.httpPort))"))

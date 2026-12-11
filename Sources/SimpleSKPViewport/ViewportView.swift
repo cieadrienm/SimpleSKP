@@ -194,6 +194,8 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     public var onSelectLayer: ((Int) -> Void)?
     /// Called when the user presses `H` in CAD mode to hide the selected object/layer.
     public var onHideSelectedLayer: (() -> Void)?
+    /// Called when the user presses `H` in 3D mode to place the camera at human eye height (`1.70 m`).
+    public var onEyeHeightView: (() -> Void)?
     /// Currently hovered layer index in `model.layers`, if any.
     public private(set) var hoveredLayer: Int? = nil
 
@@ -1066,9 +1068,12 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
         rig.stop()
         let chars = event.charactersIgnoringModifiers?.lowercased()
         if chars == "h",
-           event.modifierFlags.isDisjoint(with: [.command, .option, .control]),
-           viewportScene?.model.fileInfo.isCAD == true {
-            onHideSelectedLayer?()
+           event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) {
+            if viewportScene?.model.fileInfo.isCAD == true {
+                onHideSelectedLayer?()
+            } else {
+                onEyeHeightView?()
+            }
             return
         }
         if chars == "z",

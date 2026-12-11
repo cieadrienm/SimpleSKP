@@ -1785,6 +1785,15 @@ final class SimpleSKPCoreTests: XCTestCase {
         XCTAssertFalse(SimpleUpdater.isNewer(candidateVersion: "1.4.9", thanVersion: "1.5.0"))
         XCTAssertTrue(SimpleUpdater.isNewer(candidateVersion: "1.5.0", candidateBuild: 2, thanVersion: "1.5.0", currentBuild: 1))
     }
+
+    func testSplatExportEmptyResultUsesImpersonalFrench() {
+        let prev = Localization.current
+        Localization.current = .fr
+        defer { Localization.current = prev }
+        let msg = (SplatExportError.emptyResult.errorDescription ?? "").lowercased()
+        XCTAssertFalse(msg.contains("agrandissez"), "G55: no vouvoiement in French copy")
+        XCTAssertFalse(msg.contains("décochez"), "G55: no vouvoiement in French copy")
+    }
 }
 
 final class Box<T>: @unchecked Sendable {

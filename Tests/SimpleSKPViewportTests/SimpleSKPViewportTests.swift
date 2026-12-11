@@ -800,6 +800,100 @@ final class SimpleSKPViewportTests: XCTestCase {
         XCTAssertEqual(Int(image.size.height), 240)
     }
 
+    func testRaycastSplatCloudRespectsCropRotationAndClipPlane() {
+        let splatOrigin = SKPModel.PackedSplat(
+            position: SIMD3<Float>(0, 0, 0),
+            colorR: 1, colorG: 0, colorB: 0, colorA: 1,
+            covAx: 0.01, covAy: 0, covAz: 0,
+            covBx: 0.01, covBy: 0, covBz: 0.01
+        )
+        let splatEast = SKPModel.PackedSplat(
+            position: SIMD3<Float>(3, 0, 0),
+            colorR: 0, colorG: 1, colorB: 0, colorA: 1,
+            covAx: 0.01, covAy: 0, covAz: 0,
+            covBx: 0.01, covBy: 0, covBz: 0.01
+        )
+        let subBlock = SKPModel.SplatSubBlock(
+            startIndex: 0,
+            endIndex: 2,
+            boundsMin: SIMD3<Float>(-0.2, -0.2, -0.2),
+            boundsMax: SIMD3<Float>(3.2, 0.2, 0.2)
+        )
+        let cloud = SKPModel.SplatCloud(
+            kind: .gaussianSplats,
+            splats: [splatOrigin, splatEast],
+            shDegree: 0,
+            shCoefficients: [],
+            defaultPointRadius: 0.05,
+            subBlocks: [subBlock]
+        )
+        let model = SKPModel(
+            root: SKPModel.Definition(name: ""),
+            definitions: [],
+            materials: [],
+            layers: [SKPModel.Layer(name: "Gaussian Splats", isVisible: true)],
+            scenes: [],
+            camera: nil,
+            boundsMin: SIMD3<Float>(-0.2, -0.2, -0.2),
+            boundsMax: SIMD3<Float>(3.2, 0.2, 0.2),
+            stats: SKPModel.Stats(splats: 2),
+            fileInfo: SKPFileInfo(url: URL(fileURLWithPath: "/tmp/crop-ray.splat"), fileSize: 64, version: "SPLAT", versionLabel: "3D Gaussian Splat (.splat)", thumbnailPNG: nil),
+            splatCloud: cloud
+        )
+        let scene = ViewportScene(model: model)
+
+        // 1. Sphere crop centered at origin with radius 1.0 excludes splatEast at (3, 0, 0)
+        var edit = SplatEditState()
+        edit.cropShape = .sphere
+        edit.cropCenter = .zero
+        edit.cropRadius = 1.0
+        edit.rotationPivot = .zero
+        scene.updateSplatEdit(edit)
+        XCTAssertNil(
+            scene.raycastSplatCloud(from: SIMD3<Float>(3, -4, 0), direction: SIMD3<Float>(0, 1, 0), reach: 8.0),
+            "Cropped-out splats must not be hit by raycast"
+        )
+        XCTAssertNotNil(
+            scene.raycastSplatCloud(from: SIMD3<Float>(0, -4, 0), direction: SIMD3<Float>(0, 1, 0), reach: 8.0),
+            "Kept splat at origin must still be hit"
+        )
+
+        // 2. 90° Z rotation moves splatEast from (3, 0, 0) to (0, 3, 0)
+        edit.cropShape = .none
+        edit.rotationDegrees = SIMD3<Float>(0, 0, 90)
+        scene.updateSplatEdit(edit)
+        let rotatedHit = scene.raycastSplatCloud(from: SIMD3<Float>(-4, 3, 0), direction: SIMD3<Float>(1, 0, 0), reach: 8.0)
+        XCTAssertNotNil(rotatedHit, "Rotated splat at (0, 3, 0) must be hit in rotated model space")
+        if let rotatedHit {
+            XCTAssertEqual(rotatedHit.x, 0, accuracy: 1e-3)
+            XCTAssertEqual(rotatedHit.y, 3, accuracy: 1e-3)
+            XCTAssertEqual(rotatedHit.z, 0, accuracy: 1e-3)
+        }
+        XCTAssertNil(
+            scene.raycastSplatCloud(from: SIMD3<Float>(3, -4, 0), direction: SIMD3<Float>(0, 1, 0), reach: 8.0),
+            "Old unrotated position (3, 0, 0) must no longer hit after 90° Z rotation"
+        )
+
+        // 3. Active section plane cutting X > 1.0 excludes splatEast when unrotated
+        edit.rotationDegrees = .zero
+        scene.updateSplatEdit(edit)
+        scene.sectionPlaneAxis = 0
+        scene.sectionPlanePosition = 1.0
+        scene.sectionPlaneInverted = false
+        scene.sectionPlaneEnabled = true
+        XCTAssertNil(
+            scene.raycastSplatCloud(from: SIMD3<Float>(3, -4, 0), direction: SIMD3<Float>(0, 1, 0), reach: 8.0),
+            "Splats clipped by section plane must not be hit"
+        )
+    }
+
+    func testMetalSplatShaderProjectsOntoWorldModelPosWhenRotated() {
+        XCTAssertTrue(
+            MetalSplatRenderer.metalShaderSource.contains("float4 clip = vp * float4(worldModelPos, 1.0f);"),
+            "Projector & stage light shader must project onto rotated worldModelPos, not unrotated modelPos"
+        )
+    }
+
     @MainActor
     func testGaussianSplatGPUFrameTimeBenchmark() throws {
         guard let path = ProcessInfo.processInfo.environment["SIMPLESKP_SPLAT_BENCH"], !path.isEmpty else {
