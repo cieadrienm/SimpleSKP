@@ -32,15 +32,19 @@ public enum OSCCodec {
         public var doubleValue: Double? {
             switch self {
             case .int(let i): return Double(i)
-            case .float(let f): return Double(f)
+            case .float(let f): return f.isFinite ? Double(f) : nil
             case .bool(let b): return b ? 1.0 : 0.0
             case .impulse: return 1.0
-            case .string(let s): return Double(s.replacingOccurrences(of: ",", with: "."))
+            case .string(let s):
+                guard let d = Double(s.replacingOccurrences(of: ",", with: ".")), d.isFinite else { return nil }
+                return d
             }
         }
 
         public var floatValue: Float? {
-            doubleValue.map(Float.init)
+            guard let d = doubleValue else { return nil }
+            let f = Float(d)
+            return f.isFinite ? f : nil
         }
 
         public var intValue: Int? {

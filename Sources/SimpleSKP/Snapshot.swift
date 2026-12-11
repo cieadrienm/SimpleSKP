@@ -7,11 +7,11 @@ import SwiftUI
 /// `cacheDisplay` does not see Metal, so the viewport's own `snapshot()` is drawn over its frame (D11).
 @MainActor
 enum Snapshot {
-    static let size = CGSize(width: 1380, height: 820)
+    nonisolated static let size = CGSize(width: 1380, height: 820)
 
     /// The window composed offscreen, and the viewport's rectangle in the image's pixels (top-left origin).
     /// `scene` is presented once the window is laid out, so a model without a saved camera is framed for the real aspect.
-    static func render(model: DocumentModel, presenting scene: ViewportScene? = nil, seconds: Double = 0) -> (rep: NSBitmapImageRep, viewportRect: CGRect)? {
+    static func render(model: DocumentModel, presenting scene: ViewportScene? = nil, seconds: Double = 0, size: CGSize = Snapshot.size) -> (rep: NSBitmapImageRep, viewportRect: CGRect)? {
         let window = NSWindow(
             contentRect: CGRect(origin: CGPoint(x: -20_000, y: -20_000), size: size),
             styleMask: [.borderless],
@@ -169,7 +169,7 @@ enum Snapshot {
         return label + item.keyEquivalent.uppercased()
     }
 
-    static func run(output: String, input: String?, view: String? = nil) -> Never {
+    static func run(output: String, input: String?, view: String? = nil, size: CGSize? = nil) -> Never {
         let environment = ProcessInfo.processInfo.environment
         if let title = environment["SIMPLESKP_SNAPSHOT_MENU"] { listMenu(title, input: input) }
         let rep: NSBitmapImageRep?
@@ -197,7 +197,7 @@ enum Snapshot {
                 let skp = try input.map { try SKPReader.load(URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)) } ?? SyntheticModel.cube()
                 model.info = skp.fileInfo
                 let scene = ViewportScene(model: skp)
-                let rendered = render(model: model, presenting: scene, seconds: Date().timeIntervalSince(start))
+                let rendered = render(model: model, presenting: scene, seconds: Date().timeIntervalSince(start), size: size ?? Snapshot.size)
                 rep = rendered?.rep
                 viewportRect = rendered?.viewportRect
             } catch {

@@ -1794,6 +1794,85 @@ final class SimpleSKPCoreTests: XCTestCase {
         XCTAssertFalse(msg.contains("agrandissez"), "G55: no vouvoiement in French copy")
         XCTAssertFalse(msg.contains("décochez"), "G55: no vouvoiement in French copy")
     }
+
+    func testSimpleUpdaterPreReleaseSemverAndAtomicSwapScript() {
+        XCTAssertTrue(SimpleUpdater.isNewer(candidateVersion: "1.0.0", thanVersion: "1.0.0-beta.1"))
+        XCTAssertTrue(SimpleUpdater.isNewer(candidateVersion: "1.0.0-beta.2", thanVersion: "1.0.0-beta.1"))
+        XCTAssertTrue(SimpleUpdater.isNewer(candidateVersion: "1.0.0-rc.1", thanVersion: "1.0.0-beta.9"))
+        XCTAssertFalse(SimpleUpdater.isNewer(candidateVersion: "1.0.0-beta.1", thanVersion: "1.0.0"))
+        XCTAssertFalse(SimpleUpdater.isNewer(candidateVersion: "1.0.0-beta.1", thanVersion: "1.0.0-beta.2"))
+
+        let script = SimpleUpdater.makeSwapScript()
+        XCTAssertTrue(script.contains("set -eu"), "Swap script must fail fast with set -eu")
+        XCTAssertTrue(script.contains("BACKUP="), "Swap script must stage a backup for rollback")
+        XCTAssertTrue(script.contains("mv \"$DEST\" \"$BACKUP\""), "Swap script must move existing DEST to BACKUP before replacing")
+        XCTAssertTrue(script.contains("mv \"$BACKUP\" \"$DEST\""), "Swap script must roll back BACKUP on mv failure")
+        XCTAssertFalse(script.contains("rm -rf \"$DEST\""), "Swap script must never destructively rm -rf DEST before atomic swap")
+    }
+
+    func testOSCCodecRejectsNonFiniteNumericValues() {
+        let nanVal = OSCCodec.Value.float(.nan)
+        let infVal = OSCCodec.Value.float(.infinity)
+        let negInfVal = OSCCodec.Value.float(-.infinity)
+        XCTAssertNil(nanVal.doubleValue, "OSC NaN must not leak into camera/projector setters")
+        XCTAssertNil(nanVal.floatValue)
+        XCTAssertNil(nanVal.intValue)
+        XCTAssertNil(infVal.doubleValue)
+        XCTAssertNil(negInfVal.floatValue)
+        XCTAssertEqual(OSCCodec.Value.string("NaN").doubleValue, nil)
+    }
+
+    func testVideoProjectorOpticsSanitizeZeroAndNonFiniteInputsAndRoundTrip() throws {
+        let zeroSpec = ProjectorSpec(
+            id: "test-zero-tr",
+            manufacturer: "Test",
+            model: "ZeroTR",
+            nativeWidth: 1920,
+            nativeHeight: 1200,
+            minThrowRatio: 0,
+            maxThrowRatio: 0,
+            defaultThrowRatio: 0,
+            maxLensShiftH: 0.25,
+            maxLensShiftV: 0.55,
+            lumens: 5000,
+            bodySize: SIMD3<Float>(0.4, 0.4, 0.2),
+            kind: .profileSpot
+        )
+        XCTAssertFalse(zeroSpec.resolutionLabel.lowercased().contains("nan"), "resolutionLabel must guard zero throw ratio")
+
+        var proj = VideoProjector(
+            name: "VP 1",
+            position: SIMD3<Float>(0, -5, 3),
+            target: SIMD3<Float>(0, 0, 2)
+        )
+        proj.throwRatio = .nan
+        proj.lensShiftH = .infinity
+        proj.lensShiftV = -.infinity
+        proj.position = SIMD3<Float>(.nan, -5, 3)
+        proj.target = SIMD3<Float>(0, .infinity, 2)
+        proj.rollDegrees = .nan
+        proj.sanitize()
+
+        XCTAssertTrue(proj.throwRatio.isFinite && proj.throwRatio > 0)
+        XCTAssertTrue(proj.lensShiftH.isFinite && proj.lensShiftV.isFinite)
+        XCTAssertTrue(proj.position.x.isFinite && proj.target.y.isFinite && proj.rollDegrees.isFinite)
+
+        proj.beamAngleDegrees = .nan
+        XCTAssertTrue(proj.throwRatio.isFinite)
+        proj.beamAngleDegrees = 180
+        XCTAssertTrue(proj.throwRatio.isFinite && proj.throwRatio > 0)
+        proj.setPanTilt(panDegrees: .nan, tiltDegrees: .infinity)
+        XCTAssertTrue(proj.target.x.isFinite && proj.target.y.isFinite && proj.target.z.isFinite)
+
+        let basis = proj.opticalBasis()
+        XCTAssertTrue(basis.right.x.isFinite && basis.up.y.isFinite && basis.forward.z.isFinite)
+
+        // Codable .sskp round-trip
+        let data = try JSONEncoder().encode(proj)
+        let decoded = try JSONDecoder().decode(VideoProjector.self, from: data)
+        XCTAssertEqual(decoded.name, proj.name)
+        XCTAssertEqual(decoded.throwRatio, proj.throwRatio, accuracy: 1e-5)
+    }
 }
 
 final class Box<T>: @unchecked Sendable {

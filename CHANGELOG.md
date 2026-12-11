@@ -9,6 +9,10 @@
   - Raccourci `H` opérationnel en mode 3D pour la vue à hauteur d'œil `1,70 m` (tout en conservant le masquage de calque sur les plans AutoCAD).
   - Correction du formatage des numéros de port (`:9150` / `:17950` sans séparateur de milliers en français) dans *Réglages* et la barre d'état.
   - Fenêtres *À propos* (titres non tronqués, `POINTS FORTS` actualisés 1.6), *Raccourcis* (toutes les lignes visibles sans troncature), *Guide* (nouvelle section *Scénographie, VP & Splats* et hauteur ajustée), *Réglages* (PS4/PS5 harmonisé), `Theme.swift` (`G51`), garde de visibilité sur le timer du profileur (`Windows.swift`) et formulation impersonnelle (`G55`).
+- **Durcissement scène, mise à jour atomique & fenêtres compactes** :
+  - `SimpleUpdater` (`G83`) : comparaison SemVer avec pré-versions (`1.0.0 > 1.0.0-beta.1`) et script de bascule atomique avec sauvegarde `$DEST.bak` et restauration automatique en cas d'échec.
+  - Assainissement `NaN`/`Inf` dans `OSCCodec.Value` (`doubleValue`/`floatValue`), `VideoProjector` (`sanitize`, `beamAngleDegrees`, `setPanTilt`, `resolutionLabel`), délais `SO_RCVTIMEO`/`SO_SNDTIMEO` (5 s) + `EINTR` dans `RemoteControlServer` et version MCP `1.6.1`.
+  - Barre d'outils adaptative sur fenêtres compactes (`1024×680`) : bascule automatique en icônes compactes avec infobulles complètes pour éviter toute troncature à droite.
 
 ## 1.6.0 — 2026-12-07
 - **Édition, recadrage & export 3D Gaussian Splats (`.ply` SH0–SH3)** :

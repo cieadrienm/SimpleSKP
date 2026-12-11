@@ -8,7 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static var updater: SimpleUpdater?
 
     var documentController: DocumentController!
-    private var snapshotRequest: (output: String, input: String?, view: String?)?
+    private var snapshotRequest: (output: String, input: String?, view: String?, size: CGSize?)?
     private var selfTestRequested = false
     private var selfTestFile: String?
     private var cliMode: Bool { snapshotRequest != nil || selfTestRequested }
@@ -30,8 +30,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let i = args.firstIndex(of: "--view"), i + 1 < args.count else { return nil }
             return args[i + 1]
         }()
+        let sizeArg: CGSize? = {
+            if let i = args.firstIndex(of: "--size"), i + 1 < args.count {
+                let parts = args[i + 1].lowercased().split(separator: "x").compactMap { Double($0) }
+                if parts.count == 2, parts[0] >= 640, parts[1] >= 480 {
+                    return CGSize(width: parts[0], height: parts[1])
+                }
+            }
+            let w = args.firstIndex(of: "--width").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }
+            let h = args.firstIndex(of: "--height").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }
+            if let w, let h, w >= 640, h >= 480 {
+                return CGSize(width: w, height: h)
+            }
+            return nil
+        }()
         if let index = args.firstIndex(of: "--snapshot") {
-            snapshotRequest = (operand(after: index + 1) ?? "/tmp/simpleskp-snapshot.png", operand(after: index + 2), viewArg)
+            snapshotRequest = (operand(after: index + 1) ?? "/tmp/simpleskp-snapshot.png", operand(after: index + 2), viewArg, sizeArg)
         } else if let index = args.firstIndex(of: "--self-test") {
             selfTestRequested = true
             selfTestFile = operand(after: index + 1)
@@ -49,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if selfTestRequested { SelfTest.runAndExit(file: selfTestFile) }
-        if let snapshotRequest { Snapshot.run(output: snapshotRequest.output, input: snapshotRequest.input, view: snapshotRequest.view) }
+        if let snapshotRequest { Snapshot.run(output: snapshotRequest.output, input: snapshotRequest.input, view: snapshotRequest.view, size: snapshotRequest.size) }
         NSApp.activate(ignoringOtherApps: true)
     }
 

@@ -136,7 +136,7 @@ public final class SimpleUpdater {
 
     // MARK: - Version Comparison & Feed Parsing
 
-    /// Compares two semantic version strings (and optional build numbers).
+    /// Compares two semantic version strings (including pre-release tags and optional build numbers).
     /// Returns `true` iff `(candidateVersion, candidateBuild)` is strictly newer than `(currentVersion, currentBuild)`.
     public nonisolated static func isNewer(
         candidateVersion: String,
@@ -144,13 +144,23 @@ public final class SimpleUpdater {
         thanVersion currentVersion: String,
         currentBuild: Int? = nil
     ) -> Bool {
-        let candParts = normalizeVersion(candidateVersion)
-        let currParts = normalizeVersion(currentVersion)
-        let count = max(candParts.count, currParts.count)
+        let cand = parseSemver(candidateVersion)
+        let curr = parseSemver(currentVersion)
+        let count = max(cand.core.count, curr.core.count)
         for i in 0..<count {
-            let a = i < candParts.count ? candParts[i] : 0
-            let b = i < currParts.count ? currParts[i] : 0
+            let a = i < cand.core.count ? cand.core[i] : 0
+            let b = i < curr.core.count ? curr.core[i] : 0
             if a != b { return a > b }
+        }
+        // Per SemVer 2.0.0: a release (no pre-release) has higher precedence than a pre-release
+        switch (cand.prerelease, curr.prerelease) {
+        case (nil, .some): return true
+        case (.some, nil): return false
+        case let (a?, b?):
+            let cmp = comparePrerelease(a, b)
+            if cmp != 0 { return cmp > 0 }
+        case (nil, nil):
+            break
         }
         if let cb = candidateBuild, let curB = currentBuild {
             return cb > curB
@@ -158,11 +168,33 @@ public final class SimpleUpdater {
         return false
     }
 
-    private nonisolated static func normalizeVersion(_ raw: String) -> [Int] {
+    private nonisolated static func parseSemver(_ raw: String) -> (core: [Int], prerelease: [String]?) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
-        let core = trimmed.split(separator: "-").first.map(String.init) ?? trimmed
-        return core.split(separator: ".").map { Int($0) ?? 0 }
+            .split(separator: "+", maxSplits: 1).first.map(String.init) ?? ""
+        let dashParts = trimmed.split(separator: "-", maxSplits: 1)
+        let coreStr = dashParts.first.map(String.init) ?? trimmed
+        let core = coreStr.split(separator: ".").map { Int($0) ?? 0 }
+        let pre: [String]? = dashParts.count > 1
+            ? dashParts[1].split(separator: ".").map(String.init)
+            : nil
+        return (core, pre)
+    }
+
+    private nonisolated static func comparePrerelease(_ lhs: [String], _ rhs: [String]) -> Int {
+        let n = min(lhs.count, rhs.count)
+        for i in 0..<n {
+            let a = lhs[i], b = rhs[i]
+            if a == b { continue }
+            switch (Int(a), Int(b)) {
+            case let (ai?, bi?): return ai < bi ? -1 : 1
+            case (.some, nil): return -1 // numeric identifiers have lower precedence than non-numeric
+            case (nil, .some): return 1
+            case (nil, nil): return a < b ? -1 : 1
+            }
+        }
+        if lhs.count == rhs.count { return 0 }
+        return lhs.count < rhs.count ? -1 : 1
     }
 
     /// Parses either a custom JSON manifest (single-app or multi-app keyed by `bundleID`) or a GitHub Release JSON payload.
@@ -446,23 +478,47 @@ public final class SimpleUpdater {
         }
     }
 
-    private nonisolated static func launchSwapAndRestartScript(newAppURL: URL, destURL: URL) throws {
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let script = """
-        while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done
-        rm -rf "\(destURL.path).new"
-        /usr/bin/ditto "\(newAppURL.path)" "\(destURL.path).new"
-        rm -rf "\(destURL.path)"
-        mv "\(destURL.path).new" "\(destURL.path)"
-        /usr/bin/xattr -dr com.apple.quarantine "\(destURL.path)" 2>/dev/null || true
-        /usr/bin/open "\(destURL.path)"
-        rm -rf "\(newAppURL.deletingLastPathComponent().deletingLastPathComponent().path)"
+    /// Atomic swap-and-relaunch shell script with backup rollback on failure (G83).
+    public nonisolated static func makeSwapScript() -> String {
         """
+        set -eu
+        i=0
+        while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 50 ]; do
+            sleep 0.2
+            i=$((i + 1))
+        done
+        STAGED="${DEST}.new"
+        BACKUP="${DEST}.bak"
+        rm -rf "$STAGED" "$BACKUP"
+        /usr/bin/ditto "$NEW_APP" "$STAGED"
+        /usr/bin/xattr -dr com.apple.quarantine "$STAGED" 2>/dev/null || true
+        if [ -e "$DEST" ]; then
+            mv "$DEST" "$BACKUP"
+        fi
+        if mv "$STAGED" "$DEST"; then
+            rm -rf "$BACKUP" 2>/dev/null || true
+        else
+            if [ -e "$BACKUP" ]; then mv "$BACKUP" "$DEST" 2>/dev/null || true; fi
+            rm -rf "$STAGED" "$TEMP_DIR" 2>/dev/null || true
+            exit 1
+        fi
+        /usr/bin/open "$DEST"
+        rm -rf "$TEMP_DIR" 2>/dev/null || true
+        """
+    }
+
+    private nonisolated static func launchSwapAndRestartScript(newAppURL: URL, destURL: URL) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        proc.arguments = ["-c", script]
-        proc.standardOutput = nil
-        proc.standardError = nil
+        proc.arguments = ["-c", makeSwapScript()]
+        var env = ProcessInfo.processInfo.environment
+        env["PID"] = "\(ProcessInfo.processInfo.processIdentifier)"
+        env["NEW_APP"] = newAppURL.path
+        env["DEST"] = destURL.path
+        env["TEMP_DIR"] = newAppURL.deletingLastPathComponent().deletingLastPathComponent().path
+        proc.environment = env
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         try proc.run()
     }
 }

@@ -292,7 +292,23 @@ struct TopBar: View {
     ]
 
     var body: some View {
-        HStack(spacing: 7) {
+        GeometryReader { geo in
+            let compact = geo.size.width < 1200
+            let medium = geo.size.width < 1440
+            topBarContent(compact: compact, medium: medium)
+                .frame(width: geo.size.width, height: 38, alignment: .leading)
+        }
+        .frame(height: 38)
+        .clipped()
+        .background(Theme.header.swiftUI)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)
+        }
+    }
+
+    @ViewBuilder
+    private func topBarContent(compact: Bool, medium: Bool) -> some View {
+        HStack(spacing: compact ? 4 : (medium ? 5 : 7)) {
             // 1. Sidebar & File actions
             HStack(spacing: 3) {
                 IconButton(
@@ -331,12 +347,21 @@ struct TopBar: View {
                     }
                 }
                 if model.sketchUpApp != nil {
-                    ToolbarPillButton(
-                        title: "SketchUp",
-                        symbol: "arrow.up.forward.app",
-                        tooltip: L("Ouvrir le modèle dans SketchUp (⇧⌘O)", "Open model in SketchUp (⇧⌘O)")
-                    ) {
-                        model.openInSketchUp()
+                    if medium {
+                        IconButton(
+                            symbol: "arrow.up.forward.app",
+                            tooltip: L("Ouvrir le modèle dans SketchUp (⇧⌘O)", "Open model in SketchUp (⇧⌘O)")
+                        ) {
+                            model.openInSketchUp()
+                        }
+                    } else {
+                        ToolbarPillButton(
+                            title: "SketchUp",
+                            symbol: "arrow.up.forward.app",
+                            tooltip: L("Ouvrir le modèle dans SketchUp (⇧⌘O)", "Open model in SketchUp (⇧⌘O)")
+                        ) {
+                            model.openInSketchUp()
+                        }
                     }
                 }
             }
@@ -359,15 +384,27 @@ struct TopBar: View {
                 ) {
                     model.zoomExtents()
                 }
-                ToolbarPillButton(
-                    title: L("Mesurer", "Measure"),
-                    symbol: "ruler",
-                    active: model.isMeasuring,
-                    disabled: !model.isReady,
-                    tooltip: L("Outil de mesure avec magnétisme sur points, milieux et arêtes (⌘D · Échap pour quitter)",
-                               "Measure tool with snapping on points, midpoints and edges (⌘D · Esc to exit)")
-                ) {
-                    model.toggleMeasureTool()
+                if compact {
+                    IconButton(
+                        symbol: "ruler",
+                        active: model.isMeasuring,
+                        disabled: !model.isReady,
+                        tooltip: L("Outil de mesure avec magnétisme sur points, milieux et arêtes (⌘D · Échap pour quitter)",
+                                   "Measure tool with snapping on points, midpoints and edges (⌘D · Esc to exit)")
+                    ) {
+                        model.toggleMeasureTool()
+                    }
+                } else {
+                    ToolbarPillButton(
+                        title: L("Mesurer", "Measure"),
+                        symbol: "ruler",
+                        active: model.isMeasuring,
+                        disabled: !model.isReady,
+                        tooltip: L("Outil de mesure avec magnétisme sur points, milieux et arêtes (⌘D · Échap pour quitter)",
+                                   "Measure tool with snapping on points, midpoints and edges (⌘D · Esc to exit)")
+                    ) {
+                        model.toggleMeasureTool()
+                    }
                 }
 
                 if !model.isCAD {
@@ -405,25 +442,46 @@ struct TopBar: View {
                     .padding(2)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
 
-                    ToolbarPillButton(
-                        title: model.isPerspective ? L("Persp.", "Persp.") : L("Parallèle", "Parallel"),
-                        symbol: model.isPerspective ? "view.3d" : "square.grid.2x2",
-                        active: !model.isPerspective,
-                        disabled: !model.isReady,
-                        tooltip: L("Basculer Perspective / Projection parallèle (⌥⌘P)", "Toggle Perspective / Parallel projection (⌥⌘P)")
-                    ) {
-                        model.togglePerspective()
-                    }
+                    if compact {
+                        IconButton(
+                            symbol: model.isPerspective ? "view.3d" : "square.grid.2x2",
+                            active: !model.isPerspective,
+                            disabled: !model.isReady,
+                            tooltip: L("Basculer Perspective / Projection parallèle (⌥⌘P)", "Toggle Perspective / Parallel projection (⌥⌘P)")
+                        ) {
+                            model.togglePerspective()
+                        }
 
-                    ToolbarPillButton(
-                        title: L("Vol libre", "Free Fly"),
-                        symbol: "airplane",
-                        active: model.isFreeFlying,
-                        disabled: !model.isReady,
-                        tooltip: L("Mode vol libre à la souris et au clavier (⌥⌘F, Échap pour quitter)",
-                                   "Free fly mode with mouse and keyboard (⌥⌘F, Esc to exit)")
-                    ) {
-                        model.toggleFreeFlight()
+                        IconButton(
+                            symbol: "airplane",
+                            active: model.isFreeFlying,
+                            disabled: !model.isReady,
+                            tooltip: L("Mode vol libre à la souris et au clavier (⌥⌘F, Échap pour quitter)",
+                                       "Free fly mode with mouse and keyboard (⌥⌘F, Esc to exit)")
+                        ) {
+                            model.toggleFreeFlight()
+                        }
+                    } else {
+                        ToolbarPillButton(
+                            title: model.isPerspective ? L("Persp.", "Persp.") : L("Parallèle", "Parallel"),
+                            symbol: model.isPerspective ? "view.3d" : "square.grid.2x2",
+                            active: !model.isPerspective,
+                            disabled: !model.isReady,
+                            tooltip: L("Basculer Perspective / Projection parallèle (⌥⌘P)", "Toggle Perspective / Parallel projection (⌥⌘P)")
+                        ) {
+                            model.togglePerspective()
+                        }
+
+                        ToolbarPillButton(
+                            title: L("Vol libre", "Free Fly"),
+                            symbol: "airplane",
+                            active: model.isFreeFlying,
+                            disabled: !model.isReady,
+                            tooltip: L("Mode vol libre à la souris et au clavier (⌥⌘F, Échap pour quitter)",
+                                       "Free fly mode with mouse and keyboard (⌥⌘F, Esc to exit)")
+                        ) {
+                            model.toggleFreeFlight()
+                        }
                     }
 
                     IconButton(
@@ -470,14 +528,25 @@ struct TopBar: View {
                 if !model.isCAD {
                     HStack(spacing: 1) {
                         ForEach(Self.shadingStyles, id: \.style) { item in
-                            ToolbarPillButton(
-                                title: item.label,
-                                symbol: item.symbol,
-                                active: model.shadingStyle == item.style,
-                                disabled: !model.isReady,
-                                tooltip: item.help
-                            ) {
-                                model.setShadingStyle(item.style)
+                            if compact {
+                                IconButton(
+                                    symbol: item.symbol,
+                                    active: model.shadingStyle == item.style,
+                                    disabled: !model.isReady,
+                                    tooltip: "\(item.label) — \(item.help)"
+                                ) {
+                                    model.setShadingStyle(item.style)
+                                }
+                            } else {
+                                ToolbarPillButton(
+                                    title: item.label,
+                                    symbol: item.symbol,
+                                    active: model.shadingStyle == item.style,
+                                    disabled: !model.isReady,
+                                    tooltip: item.help
+                                ) {
+                                    model.setShadingStyle(item.style)
+                                }
                             }
                         }
                     }
@@ -495,14 +564,25 @@ struct TopBar: View {
                 }
 
                 if !model.isCAD {
-                    ToolbarPillButton(
-                        title: model.lightingMode == .sun ? L("Soleil", "Sun") : L("Ponctuel", "Point"),
-                        symbol: model.lightingMode == .sun ? (model.shadowsEnabled ? "sun.max.fill" : "sun.max") : "lightbulb.fill",
-                        active: model.lightingMode == .point,
-                        disabled: !model.isReady,
-                        tooltip: L("Basculer entre éclairage Soleil et éclairage Ponctuel (⌥⌘L)", "Switch between Sun lighting and Point lighting (⌥⌘L)")
-                    ) {
-                        model.setLightingMode(model.lightingMode == .sun ? .point : .sun)
+                    if compact {
+                        IconButton(
+                            symbol: model.lightingMode == .sun ? (model.shadowsEnabled ? "sun.max.fill" : "sun.max") : "lightbulb.fill",
+                            active: model.lightingMode == .point,
+                            disabled: !model.isReady,
+                            tooltip: L("Basculer entre éclairage Soleil et éclairage Ponctuel (⌥⌘L)", "Switch between Sun lighting and Point lighting (⌥⌘L)")
+                        ) {
+                            model.setLightingMode(model.lightingMode == .sun ? .point : .sun)
+                        }
+                    } else {
+                        ToolbarPillButton(
+                            title: model.lightingMode == .sun ? L("Soleil", "Sun") : L("Ponctuel", "Point"),
+                            symbol: model.lightingMode == .sun ? (model.shadowsEnabled ? "sun.max.fill" : "sun.max") : "lightbulb.fill",
+                            active: model.lightingMode == .point,
+                            disabled: !model.isReady,
+                            tooltip: L("Basculer entre éclairage Soleil et éclairage Ponctuel (⌥⌘L)", "Switch between Sun lighting and Point lighting (⌥⌘L)")
+                        ) {
+                            model.setLightingMode(model.lightingMode == .sun ? .point : .sun)
+                        }
                     }
 
                     IconButton(
@@ -734,12 +814,7 @@ struct TopBar: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 38)
-        .background(Theme.header.swiftUI)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)
-        }
+        .padding(.horizontal, compact ? 8 : 10)
     }
 
     private func currentSceneLabel(_ skp: SKPModel) -> String {

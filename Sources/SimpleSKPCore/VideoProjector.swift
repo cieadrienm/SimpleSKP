@@ -199,17 +199,12 @@ public struct ProjectorSpec: Identifiable, Codable, Equatable, Sendable {
 
     public var resolutionLabel: String {
         if kind == .profileSpot {
-            let minAngle = 2.0 * atan(1.0 / (2.0 * maxThrowRatio)) * 180.0 / .pi
-            let maxAngle = 2.0 * atan(1.0 / (2.0 * minThrowRatio)) * 180.0 / .pi
-            return String(format: "Découpe Zoom %.0f°–%.0f°", minAngle, maxAngle)
+            return String(format: "Découpe Zoom %.0f°–%.0f°", minBeamAngleDegrees, maxBeamAngleDegrees)
         } else if kind == .washPanel {
             if (maxThrowRatio - minThrowRatio) > 0.05 {
-                let minAngle = 2.0 * atan(1.0 / (2.0 * maxThrowRatio)) * 180.0 / .pi
-                let maxAngle = 2.0 * atan(1.0 / (2.0 * minThrowRatio)) * 180.0 / .pi
-                return String(format: "Wash Zoom %.0f°–%.0f°", minAngle, maxAngle)
+                return String(format: "Wash Zoom %.0f°–%.0f°", minBeamAngleDegrees, maxBeamAngleDegrees)
             } else {
-                let angle = 2.0 * atan(1.0 / (2.0 * defaultThrowRatio)) * 180.0 / .pi
-                return String(format: "Wash Flood %.0f°", angle)
+                return String(format: "Wash Flood %.0f°", defaultBeamAngleDegrees)
             }
         }
         let ratio: String
@@ -1254,11 +1249,15 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
     /// Beam spread angle in degrees (full angle along the horizontal axis).
     public var beamAngleDegrees: Float {
         get {
-            2.0 * atan(1.0 / (2.0 * max(throwRatio, 0.05))) * 180.0 / .pi
+            let safeTR = throwRatio.isFinite ? max(throwRatio, 0.05) : max(spec.defaultThrowRatio, 0.05)
+            return 2.0 * atan(1.0 / (2.0 * safeTR)) * 180.0 / .pi
         }
         set {
-            let rad = max(newValue, 1.0) * .pi / 180.0
-            let tr = 1.0 / (2.0 * tan(rad / 2.0))
+            guard newValue.isFinite else { return }
+            let clampedDeg = simd_clamp(newValue, 1.0, 175.0)
+            let rad = clampedDeg * .pi / 180.0
+            let tr = 1.0 / max(2.0 * tan(rad / 2.0), 1e-4)
+            guard tr.isFinite else { return }
             throwRatio = simd_clamp(tr, spec.minThrowRatio, spec.maxThrowRatio)
         }
     }
@@ -1370,29 +1369,55 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
 
     /// Clamps optical, photometric, shutter, blend, and DMX fields to valid ranges (useful after remote HTTP/OSC edits).
     public mutating func sanitize() {
+        func safeClamp(_ v: Float, _ lo: Float, _ hi: Float, fallback: Float) -> Float {
+            guard v.isFinite else { return fallback }
+            return simd_clamp(v, lo, hi)
+        }
         let s = spec
+        if !position.x.isFinite || !position.y.isFinite || !position.z.isFinite {
+            position = SIMD3<Float>(
+                position.x.isFinite ? position.x : 0,
+                position.y.isFinite ? position.y : -5,
+                position.z.isFinite ? position.z : 3
+            )
+        }
+        if !target.x.isFinite || !target.y.isFinite || !target.z.isFinite {
+            target = SIMD3<Float>(
+                target.x.isFinite ? target.x : position.x,
+                target.y.isFinite ? target.y : position.y + 5,
+                target.z.isFinite ? target.z : position.z
+            )
+        }
         if simd_distance(position, target) <= 1e-4 {
             target = position + SIMD3<Float>(0, 5, 0)
         }
-        throwRatio = simd_clamp(throwRatio, s.minThrowRatio, s.maxThrowRatio)
-        lensShiftH = simd_clamp(lensShiftH, -s.maxLensShiftH, s.maxLensShiftH)
-        lensShiftV = simd_clamp(lensShiftV, -s.maxLensShiftV, s.maxLensShiftV)
-        intensity = simd_clamp(intensity, 0.0, 3.0)
-        reverbIntensity = simd_clamp(reverbIntensity, 0.0, 2.5)
-        shutterTop = simd_clamp(shutterTop, 0.0, 1.0)
-        shutterBottom = simd_clamp(shutterBottom, 0.0, 1.0)
-        shutterLeft = simd_clamp(shutterLeft, 0.0, 1.0)
-        shutterRight = simd_clamp(shutterRight, 0.0, 1.0)
-        edgeSoftness = simd_clamp(edgeSoftness, 0.0, 1.0)
-        lightColor = simd_clamp(lightColor, .zero, SIMD3<Float>(repeating: 1.0))
-        whiteChannel = simd_clamp(whiteChannel, 0.0, 1.0)
+        if !rollDegrees.isFinite { rollDegrees = 0 }
+        let safeMinTR = max(s.minThrowRatio, 0.05)
+        let safeMaxTR = max(s.maxThrowRatio, safeMinTR)
+        let safeDefTR = simd_clamp(s.defaultThrowRatio.isFinite ? s.defaultThrowRatio : safeMinTR, safeMinTR, safeMaxTR)
+        throwRatio = safeClamp(throwRatio, safeMinTR, safeMaxTR, fallback: safeDefTR)
+        lensShiftH = safeClamp(lensShiftH, -s.maxLensShiftH, s.maxLensShiftH, fallback: 0)
+        lensShiftV = safeClamp(lensShiftV, -s.maxLensShiftV, s.maxLensShiftV, fallback: 0)
+        intensity = safeClamp(intensity, 0.0, 3.0, fallback: 1.0)
+        reverbIntensity = safeClamp(reverbIntensity, 0.0, 2.5, fallback: 1.0)
+        shutterTop = safeClamp(shutterTop, 0.0, 1.0, fallback: 0)
+        shutterBottom = safeClamp(shutterBottom, 0.0, 1.0, fallback: 0)
+        shutterLeft = safeClamp(shutterLeft, 0.0, 1.0, fallback: 0)
+        shutterRight = safeClamp(shutterRight, 0.0, 1.0, fallback: 0)
+        edgeSoftness = safeClamp(edgeSoftness, 0.0, 1.0, fallback: 0)
+        lightColor = SIMD3<Float>(
+            safeClamp(lightColor.x, 0.0, 1.0, fallback: 1.0),
+            safeClamp(lightColor.y, 0.0, 1.0, fallback: 1.0),
+            safeClamp(lightColor.z, 0.0, 1.0, fallback: 1.0)
+        )
+        whiteChannel = safeClamp(whiteChannel, 0.0, 1.0, fallback: 0)
         dmxUniverse = max(0, min(32767, dmxUniverse))
         dmxChannel = max(1, min(512, dmxChannel))
-        blendLeft = simd_clamp(blendLeft, 0.0, 0.5)
-        blendRight = simd_clamp(blendRight, 0.0, 0.5)
-        blendTop = simd_clamp(blendTop, 0.0, 0.5)
-        blendBottom = simd_clamp(blendBottom, 0.0, 0.5)
-        blendGamma = simd_clamp(blendGamma, 0.5, 4.0)
+        blendLeft = safeClamp(blendLeft, 0.0, 0.5, fallback: 0)
+        blendRight = safeClamp(blendRight, 0.0, 0.5, fallback: 0)
+        blendTop = safeClamp(blendTop, 0.0, 0.5, fallback: 0)
+        blendBottom = safeClamp(blendBottom, 0.0, 0.5, fallback: 0)
+        blendGamma = safeClamp(blendGamma, 0.5, 4.0, fallback: 2.2)
     }
 
     /// Physical pixel size in millimetres (`mm/px`) at distance `d` (defaults to `throwDistance`).
@@ -1539,6 +1564,7 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
 
     /// Updates `target` from `panDegrees` and `tiltDegrees` while keeping `throwDistance` constant.
     public mutating func setPanTilt(panDegrees: Float, tiltDegrees: Float) {
+        guard panDegrees.isFinite, tiltDegrees.isFinite else { return }
         let dist = throwDistance
         let panRad = panDegrees * .pi / 180.0
         let clampedTilt = simd_clamp(tiltDegrees, -89.5, 89.5)

@@ -1505,6 +1505,10 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
 
     nonisolated private func handleHTTPConnection(_ fd: Int32) {
         defer { Darwin.close(fd) }
+        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 8192)
         var headerEndIndex: Int?
@@ -1512,7 +1516,11 @@ final class RemoteControlServer: NSObject, NetServiceDelegate {
 
         while true {
             let n = Darwin.recv(fd, &chunk, chunk.count, 0)
-            if n <= 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if n == 0 { break }
             buffer.append(contentsOf: chunk[0..<n])
 
             if headerEndIndex == nil, let range = buffer.range(of: Data("\r\n\r\n".utf8)) {
