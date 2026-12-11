@@ -74,6 +74,7 @@ struct Chip: View {
     var body: some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .monospacedDigit()
             .foregroundStyle(filled ? Theme.background.swiftUI : tint)
             .padding(.horizontal, 5.5)
             .padding(.vertical, 2)
@@ -90,9 +91,20 @@ struct IconButton: View {
     var active: Bool = false
     var disabled: Bool = false
     var tooltip: String? = nil
+    var accessibilityTitle: String? = nil
     let action: () -> Void
 
     @State private var hovering = false
+
+    private var resolvedAccessibilityLabel: String {
+        if let accessibilityTitle, !accessibilityTitle.isEmpty {
+            return accessibilityTitle
+        }
+        if let tooltip, !tooltip.isEmpty {
+            return tooltip
+        }
+        return symbol
+    }
 
     var body: some View {
         Button(action: action) {
@@ -110,6 +122,7 @@ struct IconButton: View {
         .disabled(disabled)
         .onHover { hovering = $0 }
         .help(tooltip ?? "")
+        .accessibilityLabel(resolvedAccessibilityLabel)
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
 
@@ -161,6 +174,7 @@ struct ToolbarPillButton: View {
         .disabled(disabled)
         .onHover { hovering = $0 }
         .help(tooltip ?? "")
+        .accessibilityLabel(tooltip?.isEmpty == false ? (tooltip ?? title) : title)
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
 
@@ -199,7 +213,7 @@ struct FieldRow<Content: View>: View {
 /// matching `Scripts/make-icon.swift` and `GUIDELINES.md` §10 (`G60`).
 struct SKPHeroGraphic: View {
     var body: some View {
-        Canvas { ctx, size in
+        Canvas(rendersAsynchronously: true) { ctx, size in
             let w = size.width
             let h = size.height
             let cx = w * 0.50

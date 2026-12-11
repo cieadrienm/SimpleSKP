@@ -40,6 +40,7 @@ struct StatusBar: View {
             }
             if RemoteControlServer.shared.isOSCListening {
                 Text("OSC :\(String(RemoteControlServer.shared.oscInPort))")
+                    .monospacedDigit()
                     .foregroundStyle(Theme.textDim.swiftUI)
                     .help(L("Serveur OSC actif (UDP :\(RemoteControlServer.shared.oscInPort)) · OSCQuery & MCP (TCP :\(RemoteControlServer.shared.httpPort))",
                             "OSC server active (UDP :\(RemoteControlServer.shared.oscInPort)) · OSCQuery & MCP (TCP :\(RemoteControlServer.shared.httpPort))"))
@@ -51,29 +52,38 @@ struct StatusBar: View {
             }
             if let seconds = model.loadSeconds {
                 Text(Format.seconds(seconds))
+                    .monospacedDigit()
                 Divider().frame(height: 12)
             }
             Button { HelpWindowController.shared.show() } label: { Text(L("? aide", "? help")) }
                 .buttonStyle(.plain).help(L("Aide SimpleSKP (⌘?)", "SimpleSKP Help (⌘?)"))
+                .accessibilityLabel(L("Aide SimpleSKP", "SimpleSKP Help"))
             Button { ShortcutsWindowController.shared.show() } label: { Text(L("⌘/ raccourcis", "⌘/ shortcuts")) }
                 .buttonStyle(.plain).help(L("Raccourcis clavier (⌘/)", "Keyboard Shortcuts (⌘/)"))
+                .accessibilityLabel(L("Raccourcis clavier", "Keyboard Shortcuts"))
             Button { AboutWindowController.shared.show() } label: {
-                Text(AppVersion.current.shortLabel).foregroundStyle(Theme.textDim.swiftUI)
+                Text(AppVersion.current.shortLabel)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textDim.swiftUI)
             }
             .buttonStyle(.plain).help(L("À propos de SimpleSKP", "About SimpleSKP"))
+            .accessibilityLabel(L("À propos de SimpleSKP", "About SimpleSKP"))
             if let release = AppDelegate.updater?.availableRelease {
                 Button { UpdateWindowController.shared.show() } label: {
                     Text(L("↑ MAJ v\(release.version)", "↑ Update v\(release.version)"))
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.background.swiftUI)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(Capsule().fill(Theme.accent.swiftUI))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L("Mise à jour disponible v\(release.version)", "Update available v\(release.version)"))
             }
         }
         .font(.system(size: 10.5, design: .monospaced))
+        .monospacedDigit()
         .foregroundStyle(Theme.textFaint.swiftUI)
         .padding(.horizontal, 12)
         .frame(height: 26)
@@ -115,11 +125,13 @@ struct StatusBarFPSBadge: View {
         } label: {
             Text("\(fps) fps")
                 .font(.system(size: 10.5, weight: fps > 0 ? .semibold : .regular, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(fps > 0 ? Theme.alive.swiftUI : Theme.textDim.swiftUI)
         }
         .buttonStyle(.plain)
         .help(L("Images rendues sur la dernière seconde — cliquer pour ouvrir le Profileur de frame (⌥⌘M)",
                 "Frames rendered over the last second — click to open the Frame Profiler (⌥⌘M)"))
+        .accessibilityLabel(L("Fréquence d'images : \(fps) images par seconde", "Frame rate: \(fps) frames per second"))
         .onReceive(NotificationCenter.default.publisher(for: FrameProfiler.frameRecordedNotification)) { _ in
             let current = FrameProfiler.shared.framesInLastSecond()
             if current != fps {
@@ -279,6 +291,7 @@ struct DualShockTopBarBadge: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help(L("Options de la manette PS4 / DualSense", "PS4 / DualSense controller options"))
+            .accessibilityLabel(L("Options de la manette PS4 / DualSense", "PS4 / DualSense controller options"))
         }
         .padding(1)
         .background(
@@ -322,6 +335,7 @@ struct DualShockHUDHelpCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(L("Masquer la fiche manette (Options)", "Hide controller card (Options)"))
+                .accessibilityLabel(L("Masquer la fiche manette", "Hide controller card"))
             }
 
             HStack(spacing: 4) {

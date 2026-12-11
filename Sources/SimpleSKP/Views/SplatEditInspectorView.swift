@@ -87,6 +87,7 @@ struct SplatEditInspectorView: View {
             }
             .buttonStyle(.plain)
             .help(L("Fermer", "Close"))
+            .accessibilityLabel(L("Fermer l'éditeur de splats", "Close splat editor"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -185,6 +186,7 @@ struct SplatEditInspectorView: View {
                     Text(L("Conservés : ~\(model.splatEstimatedKeptCount.formatted()) / \(totalSplats.formatted()) (\(pct) %)",
                            "Kept: ~\(model.splatEstimatedKeptCount.formatted()) / \(totalSplats.formatted()) (\(pct)%)"))
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.textDim.swiftUI)
                 }
                 .padding(.top, 2)
@@ -242,22 +244,29 @@ struct SplatEditInspectorView: View {
                 .controlSize(.mini)
                 Text(String(format: "%+.1f°", value.wrappedValue))
                     .font(.system(size: 10.5, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(Theme.text.swiftUI)
                     .frame(width: 48, alignment: .trailing)
                 Button("-90") { model.nudgeSplatRotation(axis: axis, deltaDegrees: -90) }
                     .buttonStyle(.plain)
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(Theme.textDim.swiftUI)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
                     .background(RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.07)))
+                    .help(L("Tourner \(label) de −90°", "Rotate \(label) by −90°"))
+                    .accessibilityLabel(L("Tourner \(label) de moins 90 degrés", "Rotate \(label) minus 90 degrees"))
                 Button("+90") { model.nudgeSplatRotation(axis: axis, deltaDegrees: 90) }
                     .buttonStyle(.plain)
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(Theme.textDim.swiftUI)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
                     .background(RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.07)))
+                    .help(L("Tourner \(label) de +90°", "Rotate \(label) by +90°"))
+                    .accessibilityLabel(L("Tourner \(label) de plus 90 degrés", "Rotate \(label) plus 90 degrees"))
             }
         }
     }
@@ -355,6 +364,7 @@ struct SplatEditInspectorView: View {
             .controlSize(.mini)
             Text(String(format: "%.1f %@", value.wrappedValue, unit))
                 .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(Theme.text.swiftUI)
                 .frame(width: 56, alignment: .trailing)
         }

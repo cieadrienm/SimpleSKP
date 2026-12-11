@@ -85,6 +85,7 @@ struct AboutView: View {
                         }
                         .buttonStyle(.plain)
                         .help(L("Cliquer pour copier le numéro de version", "Click to copy version number"))
+                        .accessibilityLabel(L("Copier le numéro de version", "Copy version number"))
 
                         if !AppVersion.current.buildDateLabel.isEmpty {
                             Text(AppVersion.current.buildDateLabel)
@@ -228,6 +229,7 @@ struct AboutView: View {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(label)
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(Theme.textDim.swiftUI)
         }
         .padding(.horizontal, 8)
@@ -886,6 +888,7 @@ struct SettingsView: View {
                     .tint(Theme.accent.swiftUI)
                     Text("\(Int((ambientOcclusionIntensity * 100).rounded())) %")
                         .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.text.swiftUI)
                         .frame(width: 48, alignment: .trailing)
                 }

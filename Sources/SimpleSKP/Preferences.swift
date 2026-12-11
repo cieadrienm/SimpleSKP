@@ -68,8 +68,10 @@ enum Preferences {
         DualShockController.shared.setSpeedGear(dualShockSpeedGear, playHaptic: false)
     }
 
-    private static func bool(_ key: String) -> Bool {
-        UserDefaults.standard.object(forKey: key) != nil ? UserDefaults.standard.bool(forKey: key) : defaults[key] as! Bool
+    static func bool(_ key: String) -> Bool {
+        UserDefaults.standard.object(forKey: key) != nil
+            ? UserDefaults.standard.bool(forKey: key)
+            : ((defaults[key] as? Bool) ?? false)
     }
 
     /// Last choice of the user; false keeps the sidebar hidden even on a model with scenes.

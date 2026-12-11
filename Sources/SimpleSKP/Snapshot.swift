@@ -48,7 +48,7 @@ enum Snapshot {
                 model.setAmbientOcclusionIntensity(ssao)
             }
         }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.45))
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
 

@@ -266,6 +266,11 @@ public final class CameraRig {
 
     public init(node: SCNNode) { self.node = node }
 
+    deinit {
+        timer?.invalidate()
+        displayLink?.invalidate()
+    }
+
     /// The destination pose when a glide animation is in progress, otherwise the current `pose`.
     public var targetPose: Pose { glideState?.to ?? pose }
 
@@ -1028,7 +1033,11 @@ public final class CameraRig {
         init(rig: CameraRig) { self.rig = rig }
         @objc func handleDisplayLink(_ link: CADisplayLink) {
             MainActor.assumeIsolated {
-                rig?.tick()
+                guard let rig else {
+                    link.invalidate()
+                    return
+                }
+                rig.tick()
             }
         }
     }

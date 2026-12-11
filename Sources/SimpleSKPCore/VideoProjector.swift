@@ -938,6 +938,7 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
         self.blendTop = simd_clamp(blendTop, 0.0, 0.5)
         self.blendBottom = simd_clamp(blendBottom, 0.0, 0.5)
         self.blendGamma = simd_clamp(blendGamma, 0.5, 4.0)
+        self.sanitize()
     }
 
     public init(from decoder: Decoder) throws {
@@ -1439,7 +1440,8 @@ public struct VideoProjector: Identifiable, Codable, Equatable, Sendable {
         atDistance distanceMeters: Float,
         verticalOffsetMeters: Float = 0.0
     ) -> [(spec: ProjectorSpec, requiredThrowRatio: Float, requiredShiftV: Float, lensShiftSaturated: Bool)] {
-        guard widthMeters > 0.05, distanceMeters > 0.05 else { return [] }
+        guard widthMeters.isFinite, distanceMeters.isFinite, verticalOffsetMeters.isFinite,
+              widthMeters > 0.05, distanceMeters > 0.05 else { return [] }
         let reqTR = distanceMeters / widthMeters
         var matches: [(ProjectorSpec, Float, Float, Bool)] = []
         for spec in ProjectorCatalog.videoProjectorSpecs {

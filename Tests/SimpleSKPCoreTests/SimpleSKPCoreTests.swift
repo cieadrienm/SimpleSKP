@@ -1873,6 +1873,130 @@ final class SimpleSKPCoreTests: XCTestCase {
         XCTAssertEqual(decoded.name, proj.name)
         XCTAssertEqual(decoded.throwRatio, proj.throwRatio, accuracy: 1e-5)
     }
+
+    func testMalformedPLYAndSPZOverflowHeadersRejectWithoutAllocating() throws {
+        // 1. Malformed binary PLY claiming 200M vertices in a 100-byte file must fail bounds check BEFORE allocating
+        let badPLYHeader = """
+        ply
+        format binary_little_endian 1.0
+        element vertex 200000000
+        property float x
+        property float y
+        property float z
+        property float f_dc_0
+        property float f_dc_1
+        property float f_dc_2
+        property float opacity
+        property float scale_0
+        property float scale_1
+        property float scale_2
+        property float rot_0
+        property float rot_1
+        property float rot_2
+        property float rot_3
+        end_header
+        """
+        let badPLYURL = FileManager.default.temporaryDirectory.appendingPathComponent("overflow-\(UUID().uuidString).ply")
+        try Data(badPLYHeader.utf8).write(to: badPLYURL)
+        defer { try? FileManager.default.removeItem(at: badPLYURL) }
+        XCTAssertThrowsError(try SKPReader.load(badPLYURL))
+
+        // 2. Malformed uncompressed SPZ header with huge numPoints that would overflow byte calculation
+        var badSPZ = Data()
+        var magic = UInt32(0x5053474E).littleEndian
+        var version = UInt32(3).littleEndian
+        var hugeCount = UInt32(0x7FFF_FFFF).littleEndian
+        withUnsafeBytes(of: &magic) { badSPZ.append(contentsOf: $0) }
+        withUnsafeBytes(of: &version) { badSPZ.append(contentsOf: $0) }
+        withUnsafeBytes(of: &hugeCount) { badSPZ.append(contentsOf: $0) }
+        badSPZ.append(contentsOf: [3, 12, 0, 0]) // shDegree=3, fractionalBits=12
+        let badSPZURL = FileManager.default.temporaryDirectory.appendingPathComponent("overflow-\(UUID().uuidString).spz")
+        try badSPZ.write(to: badSPZURL)
+        defer { try? FileManager.default.removeItem(at: badSPZURL) }
+        XCTAssertThrowsError(try SKPReader.load(badSPZURL))
+    }
+
+    func testSPZExportRotatesSH1AndSanitizesNaNEditState() throws {
+        // Build uncompressed SPZ v3 with 1 splat and shDegree = 1 (9 SH bytes: [c0_R, c0_G, c0_B, c1_R, c1_G, c1_B, c2_R, c2_G, c2_B])
+        var raw = Data()
+        var magic = UInt32(0x5053474E).littleEndian
+        var version = UInt32(3).littleEndian
+        var numPoints = UInt32(1).littleEndian
+        withUnsafeBytes(of: &magic) { raw.append(contentsOf: $0) }
+        withUnsafeBytes(of: &version) { raw.append(contentsOf: $0) }
+        withUnsafeBytes(of: &numPoints) { raw.append(contentsOf: $0) }
+        raw.append(contentsOf: [1, 12, 0, 0]) // shDegree=1, fractionalBits=12
+        for v in [Int32(4096), Int32(0), Int32(0)] {
+            raw.append(UInt8(v & 0xFF))
+            raw.append(UInt8((v >> 8) & 0xFF))
+            raw.append(UInt8((v >> 16) & 0xFF))
+        }
+        raw.append(255) // alpha
+        raw.append(contentsOf: [128, 128, 128]) // SH0 color
+        raw.append(contentsOf: [120, 120, 120]) // scale
+        raw.append(contentsOf: [0x00, 0x00, 0x00, 0xC0]) // identity quaternion
+        // SH1: red channel has c0 = 0, c1 = 0, c2 = +0.5 (byte 192); G and B = 0 (byte 128)
+        // c2 corresponds to -x in RUB basis `[-y, z, -x]`. Rotating 90° around Z-up maps RUB +x -> RUB -z,
+        // so the SH1 energy must move from c2 (index 2) to c1 (index 1)!
+        raw.append(contentsOf: [
+            128, 128, 128, // band 0 (-y): R=0, G=0, B=0
+            128, 128, 128, // band 1 (+z): R=0, G=0, B=0
+            192, 128, 128, // band 2 (-x): R=+0.5, G=0, B=0
+        ])
+
+        let srcURL = FileManager.default.temporaryDirectory.appendingPathComponent("sh1-src-\(UUID().uuidString).spz")
+        let dstURL = FileManager.default.temporaryDirectory.appendingPathComponent("sh1-dst-\(UUID().uuidString).spz")
+        try raw.write(to: srcURL)
+        defer {
+            try? FileManager.default.removeItem(at: srcURL)
+            try? FileManager.default.removeItem(at: dstURL)
+        }
+
+        var edit = SplatEditState()
+        edit.rotationDegrees = SIMD3<Float>(0, 0, 90)
+        _ = try SplatAndPointCloudExporter.export(sourceURL: srcURL, to: dstURL, edit: edit)
+
+        let reloaded = try SKPReader.load(dstURL)
+        let sh = try XCTUnwrap(reloaded.splatCloud?.shCoefficients)
+        XCTAssertEqual(sh.count, 9)
+        // After 90° Z rotation, red c2 should become ~0 and red c1 should become ~+0.5 (or -0.5 depending on sign)
+        let redC1 = Float(sh[1 * 3 + 0])
+        let redC2 = Float(sh[2 * 3 + 0])
+        XCTAssertEqual(abs(redC1), 0.5, accuracy: 0.03, "SPZ export must rotate SH1 band coefficients when rotation is applied")
+        XCTAssertEqual(redC2, 0.0, accuracy: 0.03, "SPZ export must zero out original axis after 90° rotation")
+
+        // Non-finite SplatEditState must stay finite
+        var nanEdit = SplatEditState()
+        nanEdit.rotationDegrees = SIMD3<Float>(.nan, .infinity, 0)
+        nanEdit.cropShape = .sphere
+        nanEdit.cropRadius = .nan
+        let m = nanEdit.rotationMatrix3x3
+        XCTAssertTrue(m.columns.0.x.isFinite && m.columns.1.y.isFinite && m.columns.2.z.isFinite)
+        XCTAssertFalse(nanEdit.keeps(rotatedPosition: SIMD3<Float>(.nan, 0, 0)))
+    }
+
+    func testVideoProjectorInitSanitizesNonFiniteInputsAndCompatibleProjectorsGuardsNaN() {
+        let proj = VideoProjector(
+            name: "Bad VP",
+            position: SIMD3<Float>(.nan, -5, 3),
+            target: SIMD3<Float>(0, .infinity, 2),
+            rollDegrees: .nan,
+            throwRatio: .nan,
+            lensShiftH: .infinity,
+            lensShiftV: -.nan,
+            intensity: .nan
+        )
+        XCTAssertTrue(proj.position.x.isFinite && proj.target.y.isFinite)
+        XCTAssertTrue(proj.rollDegrees.isFinite && proj.throwRatio.isFinite && proj.throwRatio > 0)
+        XCTAssertTrue(proj.lensShiftH.isFinite && proj.lensShiftV.isFinite && proj.intensity.isFinite)
+
+        let badMatches = VideoProjector.compatibleVideoProjectors(
+            forWidth: 8.0,
+            atDistance: 5.5,
+            verticalOffsetMeters: .nan
+        )
+        XCTAssertTrue(badMatches.isEmpty, "NaN verticalOffsetMeters must return no matches instead of false non-saturated")
+    }
 }
 
 final class Box<T>: @unchecked Sendable {

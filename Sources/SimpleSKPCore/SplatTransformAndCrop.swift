@@ -52,9 +52,12 @@ public struct SplatEditState: Sendable, Equatable {
 
     /// 3×3 proper rotation matrix `Rz * Ry * Rx` in Z-up model space.
     public var rotationMatrix3x3: simd_float3x3 {
-        let rx = rotationDegrees.x * .pi / 180.0
-        let ry = rotationDegrees.y * .pi / 180.0
-        let rz = rotationDegrees.z * .pi / 180.0
+        let rxDeg = rotationDegrees.x.isFinite ? rotationDegrees.x : 0
+        let ryDeg = rotationDegrees.y.isFinite ? rotationDegrees.y : 0
+        let rzDeg = rotationDegrees.z.isFinite ? rotationDegrees.z : 0
+        let rx = rxDeg * .pi / 180.0
+        let ry = ryDeg * .pi / 180.0
+        let rz = rzDeg * .pi / 180.0
         let cx = cos(rx), sx = sin(rx)
         let cy = cos(ry), sy = sin(ry)
         let cz = cos(rz), sz = sin(rz)
@@ -80,7 +83,11 @@ public struct SplatEditState: Sendable, Equatable {
     /// 4×4 transform `T(pivot) * R * T(-pivot)` in Z-up model space.
     public var modelTransform4x4: simd_float4x4 {
         let r = rotationMatrix3x3
-        let p = rotationPivot
+        let p = SIMD3<Float>(
+            rotationPivot.x.isFinite ? rotationPivot.x : 0,
+            rotationPivot.y.isFinite ? rotationPivot.y : 0,
+            rotationPivot.z.isFinite ? rotationPivot.z : 0
+        )
         let t = p - (r * p)
         return simd_float4x4(columns: (
             SIMD4<Float>(r.columns.0, 0),
@@ -93,17 +100,29 @@ public struct SplatEditState: Sendable, Equatable {
     /// Evaluates whether a Z-up position (ALREADY rotated by `modelTransform4x4`) passes the crop filter.
     @inline(__always)
     public func keeps(rotatedPosition p: SIMD3<Float>) -> Bool {
+        guard p.x.isFinite, p.y.isFinite, p.z.isFinite else { return false }
+        let center = SIMD3<Float>(
+            cropCenter.x.isFinite ? cropCenter.x : 0,
+            cropCenter.y.isFinite ? cropCenter.y : 0,
+            cropCenter.z.isFinite ? cropCenter.z : 0
+        )
         switch cropShape {
         case .none:
             return true
         case .sphere:
-            let d = p - cropCenter
-            let r = max(1e-4, cropRadius)
+            let d = p - center
+            let safeRadius = cropRadius.isFinite ? cropRadius : 10.0
+            let r = max(1e-4, safeRadius)
             let inside = simd_length_squared(d) <= r * r
             return cropInverted ? !inside : inside
         case .box:
-            let half = simd_max(cropBoxSize * 0.5, SIMD3<Float>(repeating: 1e-4))
-            let d = simd_abs(p - cropCenter)
+            let safeBox = SIMD3<Float>(
+                cropBoxSize.x.isFinite ? cropBoxSize.x : 20.0,
+                cropBoxSize.y.isFinite ? cropBoxSize.y : 20.0,
+                cropBoxSize.z.isFinite ? cropBoxSize.z : 20.0
+            )
+            let half = simd_max(safeBox * 0.5, SIMD3<Float>(repeating: 1e-4))
+            let d = simd_abs(p - center)
             let inside = (d.x <= half.x) && (d.y <= half.y) && (d.z <= half.z)
             return cropInverted ? !inside : inside
         }
@@ -418,6 +437,7 @@ public enum SplatAndPointCloudExporter {
         var isBinaryLE = false
         var vertexCount = 0
         var inVertex = false
+        var vertexHasListProperty = false
         var props: [PLYProp] = []
         var offset = 0
         var headerLines: [String] = []
@@ -438,7 +458,9 @@ public enum SplatAndPointCloudExporter {
                 }
             } else if inVertex && trimmed.hasPrefix("property ") {
                 let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
-                if parts.count >= 3 && parts[1] != "list" {
+                if parts.count >= 3 && parts[1] == "list" {
+                    vertexHasListProperty = true
+                } else if parts.count >= 3 {
                     let t = String(parts[1])
                     let n = String(parts[2])
                     let sz: Int = {
@@ -457,11 +479,13 @@ public enum SplatAndPointCloudExporter {
             headerLines.append(line)
         }
 
-        guard isBinaryLE, vertexCount > 0, offset > 0, let vLineIdx = vertexLineIdx else {
+        guard isBinaryLE, !vertexHasListProperty, vertexCount > 0, offset > 0, let vLineIdx = vertexLineIdx else {
             throw SplatExportError.unsupportedFormat("ply (binary_little_endian requis)")
         }
         let stride = offset
-        guard bodyStart + vertexCount * stride <= data.count else {
+        let (payloadBytes, mulOverflow) = vertexCount.multipliedReportingOverflow(by: stride)
+        let (endOffset, addOverflow) = bodyStart.addingReportingOverflow(payloadBytes)
+        guard !mulOverflow, !addOverflow, endOffset <= data.count else {
             throw SplatExportError.unreadableSource(sourceURL)
         }
 
@@ -473,6 +497,8 @@ public enum SplatAndPointCloudExporter {
 
         let isGaussianSplat = propByName["f_dc_0"] != nil && propByName["scale_0"] != nil && propByName["rot_0"] != nil
         let pRot0 = propByName["rot_0"], pRot1 = propByName["rot_1"], pRot2 = propByName["rot_2"], pRot3 = propByName["rot_3"]
+        let canRotateQuat = isGaussianSplat
+            && pRot0?.byteSize == 4 && pRot1?.byteSize == 4 && pRot2?.byteSize == 4 && pRot3?.byteSize == 4
 
         // Optional SH1 properties for exact SH1 rotation
         var restProps: [PLYProp] = []
@@ -480,7 +506,12 @@ public enum SplatAndPointCloudExporter {
             if let rp = propByName["f_rest_\(k)"] { restProps.append(rp) } else { break }
         }
         let fileBandsPerChannel = restProps.count / 3
-        let canRotateSH1 = isGaussianSplat && fileBandsPerChannel >= 3 && edit.hasRotation
+        let canRotateSH1 = isGaussianSplat && fileBandsPerChannel >= 3 && edit.hasRotation && (0..<3).allSatisfy { ch in
+            let baseIdx = ch * fileBandsPerChannel
+            return restProps[baseIdx + 0].byteSize == 4
+                && restProps[baseIdx + 1].byteSize == 4
+                && restProps[baseIdx + 2].byteSize == 4
+        }
 
         let rZUp = edit.rotationMatrix3x3
         let pivotZUp = edit.rotationPivot
@@ -527,7 +558,7 @@ public enum SplatAndPointCloudExporter {
                         memcpy(dst.advanced(by: pY.byteOffset), &by, 4)
                         memcpy(dst.advanced(by: pZ.byteOffset), &bz, 4)
 
-                        if isGaussianSplat, let pRot0, let pRot1, let pRot2, let pRot3 {
+                        if canRotateQuat, let pRot0, let pRot1, let pRot2, let pRot3 {
                             let qw = Float(bitPattern: dst.loadUnaligned(fromByteOffset: pRot0.byteOffset, as: UInt32.self).littleEndian)
                             let qx = Float(bitPattern: dst.loadUnaligned(fromByteOffset: pRot1.byteOffset, as: UInt32.self).littleEndian)
                             let qy = Float(bitPattern: dst.loadUnaligned(fromByteOffset: pRot2.byteOffset, as: UInt32.self).littleEndian)
@@ -687,14 +718,18 @@ public enum SplatAndPointCloudExporter {
             let rotBytesPer = usesSmallestThree ? 4 : 3
             let shCoeffsPer: Int = { switch shDegree { case 1: return 9; case 2: return 24; case 3: return 45; default: return 0 } }()
 
+            let bytesPerPoint = posBytesPer + 1 + 3 + 3 + rotBytesPer + shCoeffsPer
+            let (payloadBytes, mulOverflow) = numPoints.multipliedReportingOverflow(by: bytesPerPoint)
+            let (expected, addOverflow) = payloadBytes.addingReportingOverflow(16)
+            guard !mulOverflow, !addOverflow, rawData.count >= expected else {
+                throw SplatExportError.unreadableSource(sourceURL)
+            }
             let posOff = 16
             let alphaOff = posOff + numPoints * posBytesPer
             let colorOff = alphaOff + numPoints
             let scaleOff = colorOff + numPoints * 3
             let rotOff = scaleOff + numPoints * 3
             let shOff = rotOff + numPoints * rotBytesPer
-            let expected = shOff + numPoints * shCoeffsPer
-            guard rawData.count >= expected else { throw SplatExportError.unreadableSource(sourceURL) }
 
             let ptr = base.assumingMemoryBound(to: UInt8.self)
             let posScale = 1.0 / Float(1 << Int(fractionalBits))
@@ -840,10 +875,33 @@ public enum SplatAndPointCloudExporter {
                     }
                 }
             }
-            // 6. SH coefficients
+            // 6. SH coefficients (with exact SH1 band rotation in RUB space when rotating)
             if shCoeffsPer > 0 {
-                for origIdx in keptIndices {
-                    out.append(ptr.advanced(by: shOff + origIdx * shCoeffsPer), count: shCoeffsPer)
+                if hasRot && shDegree >= 1 && shCoeffsPer >= 9 {
+                    let sh1Rot = sh1RotationMatrix(nativeRotation: rDeltaNative)
+                    var shScratch = [UInt8](repeating: 0, count: shCoeffsPer)
+                    let encSH: (Float) -> UInt8 = { v in UInt8(simd_clamp(round(v * 128.0 + 128.0), 0, 255)) }
+                    for origIdx in keptIndices {
+                        let srcOff = shOff + origIdx * shCoeffsPer
+                        shScratch.withUnsafeMutableBufferPointer { dst in
+                            guard let dstBase = dst.baseAddress else { return }
+                            memcpy(dstBase, ptr.advanced(by: srcOff), shCoeffsPer)
+                            for ch in 0..<3 {
+                                let c0 = (Float(ptr[srcOff + 0 * 3 + ch]) - 128.0) / 128.0
+                                let c1 = (Float(ptr[srcOff + 1 * 3 + ch]) - 128.0) / 128.0
+                                let c2 = (Float(ptr[srcOff + 2 * 3 + ch]) - 128.0) / 128.0
+                                let rotC = sh1Rot * SIMD3<Float>(c0, c1, c2)
+                                dstBase[0 * 3 + ch] = encSH(rotC.x)
+                                dstBase[1 * 3 + ch] = encSH(rotC.y)
+                                dstBase[2 * 3 + ch] = encSH(rotC.z)
+                            }
+                        }
+                        out.append(contentsOf: shScratch)
+                    }
+                } else {
+                    for origIdx in keptIndices {
+                        out.append(ptr.advanced(by: shOff + origIdx * shCoeffsPer), count: shCoeffsPer)
+                    }
                 }
             }
             return (out, numPoints, outCount)

@@ -174,11 +174,6 @@ enum SplatAndPointCloudReader {
 
             let usesFloat16 = (version == 1)
             let usesQuaternionSmallestThree = (version >= 3)
-            let positionsBytes = numPoints * 3 * (usesFloat16 ? 2 : 3)
-            let alphasBytes = numPoints
-            let colorsBytes = numPoints * 3
-            let scalesBytes = numPoints * 3
-            let rotationsBytes = numPoints * (usesQuaternionSmallestThree ? 4 : 3)
             let shCoeffsPerPoint: Int = {
                 switch shDegree {
                 case 1: return 3
@@ -188,12 +183,19 @@ enum SplatAndPointCloudReader {
                 }
             }()
             let shFloatsPerPoint = shCoeffsPerPoint * 3
-            let shBytes = numPoints * shFloatsPerPoint
-
-            let totalExpected = 16 + positionsBytes + alphasBytes + colorsBytes + scalesBytes + rotationsBytes + shBytes
-            guard rawData.count >= totalExpected else {
+            let posBytesPerPoint = 3 * (usesFloat16 ? 2 : 3)
+            let rotBytesPerPoint = usesQuaternionSmallestThree ? 4 : 3
+            let bytesPerPoint = posBytesPerPoint + 1 + 3 + 3 + rotBytesPerPoint + shFloatsPerPoint
+            let (payloadBytes, mulOverflow) = numPoints.multipliedReportingOverflow(by: bytesPerPoint)
+            let (totalExpected, addOverflow) = payloadBytes.addingReportingOverflow(16)
+            guard !mulOverflow, !addOverflow, rawData.count >= totalExpected else {
                 throw SKPError.unreadable(url)
             }
+            let positionsBytes = numPoints * posBytesPerPoint
+            let alphasBytes = numPoints
+            let colorsBytes = numPoints * 3
+            let scalesBytes = numPoints * 3
+            let rotationsBytes = numPoints * rotBytesPerPoint
 
             let posOffset = 16
             let alphaOffset = posOffset + positionsBytes
@@ -673,6 +675,23 @@ enum SplatAndPointCloudReader {
         }
         let shFloatsPerSplat = shBandsPerChannel * 3
 
+        // Validate payload bounds BEFORE allocating multi-million-splat arrays (guards malformed headers).
+        switch format {
+        case .binaryLittleEndian, .binaryBigEndian:
+            guard let stride = vertexElement.fixedByteStride, stride > 0 else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+            let (payloadBytes, mulOverflow) = count.multipliedReportingOverflow(by: stride)
+            let (endOffset, addOverflow) = bodyStart.addingReportingOverflow(payloadBytes)
+            guard !mulOverflow, !addOverflow, endOffset <= data.count else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+        case .ascii:
+            guard count <= max(1, (data.count - bodyStart) / 4) else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+        }
+
         var splats = [SKPModel.PackedSplat](
             repeating: SKPModel.PackedSplat(
                 position: .zero,
@@ -886,6 +905,22 @@ enum SplatAndPointCloudReader {
             }
         }()
 
+        switch format {
+        case .binaryLittleEndian, .binaryBigEndian:
+            guard let stride = vertexElement.fixedByteStride, stride > 0 else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+            let (payloadBytes, mulOverflow) = count.multipliedReportingOverflow(by: stride)
+            let (endOffset, addOverflow) = bodyStart.addingReportingOverflow(payloadBytes)
+            guard !mulOverflow, !addOverflow, endOffset <= data.count else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+        case .ascii:
+            guard count <= max(1, (data.count - bodyStart) / 4) else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+        }
+
         var splats = [SKPModel.PackedSplat](
             repeating: SKPModel.PackedSplat(
                 position: .zero,
@@ -1024,6 +1059,22 @@ enum SplatAndPointCloudReader {
         let pNX = propByName["nx"], pNY = propByName["ny"], pNZ = propByName["nz"]
         let pU = propByName["u"] ?? propByName["s"] ?? propByName["texture_u"]
         let pV = propByName["v"] ?? propByName["t"] ?? propByName["texture_v"]
+
+        switch format {
+        case .binaryLittleEndian, .binaryBigEndian:
+            guard let vStride = vertexElement.fixedByteStride, vStride > 0 else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+            let (vBytes, mulOverflow) = vCount.multipliedReportingOverflow(by: vStride)
+            let (vEnd, addOverflow) = bodyStart.addingReportingOverflow(vBytes)
+            guard !mulOverflow, !addOverflow, vEnd <= data.count else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+        case .ascii:
+            guard vCount <= max(1, (data.count - bodyStart) / 4) else {
+                throw SKPError.unreadable(fileInfo.url)
+            }
+        }
 
         var vertices = [SIMD3<Float>](repeating: .zero, count: vCount)
         var vNormals = (pNX != nil && pNY != nil && pNZ != nil) ? [SIMD3<Float>](repeating: SIMD3(0, 0, 1), count: vCount) : []

@@ -30,6 +30,8 @@ final class OSCIncomingCoalescer: @unchecked Sendable {
     private var lastDrainTime: CFAbsoluteTime = 0
     /// Minimum interval between main-thread batch drains (120 Hz ProMotion frame budget).
     static let minDrainInterval: CFAbsoluteTime = 1.0 / 120.0
+    /// Hard upper bound on queued entries to prevent unbounded memory growth under 24h stage OSC floods.
+    static let maxEntries = 512
 
     /// Enqueues a burst of decoded OSC messages from the background UDP thread.
     /// Returns the delay (in seconds, `0` for immediate) if the caller should schedule a main-thread drain,
@@ -69,6 +71,13 @@ final class OSCIncomingCoalescer: @unchecked Sendable {
         switch classification {
         case .discrete:
             entries.append(Entry(key: nil, message: message))
+            if entries.count > Self.maxEntries {
+                if let oldestDiscrete = entries.firstIndex(where: { $0.key == nil }) {
+                    entries.remove(at: oldestDiscrete)
+                } else {
+                    entries.removeFirst()
+                }
+            }
 
         case .orbitDelta:
             let dYaw = message.float(at: 0) ?? 0
@@ -206,6 +215,26 @@ final class OSCIncomingCoalescer: @unchecked Sendable {
             let sub = route.count > 1 ? route[1] : "style"
             if sub == "color" {
                 return .continuous(key: "backdrop/color", supersedes: [])
+            }
+            return .discrete
+
+        case "projector", "projectors", "vp":
+            guard route.count >= 3 else { return .discrete }
+            let idx = route[1]
+            let prop = route[2]
+            switch prop {
+            case "position", "target", "intensity", "dimmer", "reverb", "throw", "throw_ratio",
+                 "shift", "shift_h", "shift_v", "lens_shift", "roll", "color", "rgb", "white",
+                 "shutter", "shutters", "blend", "softness", "pan", "tilt", "pan_tilt", "zoom", "beam", "angle":
+                return .continuous(key: "projector/\(idx)/\(prop)", supersedes: [])
+            default:
+                return .discrete
+            }
+
+        case "section":
+            let sub = route.count > 1 ? route[1] : "position"
+            if sub == "position" || sub == "offset" {
+                return .continuous(key: "section/position", supersedes: [])
             }
             return .discrete
 

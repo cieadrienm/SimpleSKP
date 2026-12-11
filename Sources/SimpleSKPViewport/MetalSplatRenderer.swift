@@ -118,6 +118,10 @@ final class MetalSplatRenderer: NSObject, SCNNodeRendererDelegate, @unchecked Se
         super.init()
     }
 
+    deinit {
+        deferredSortWorkItem?.cancel()
+    }
+
     // MARK: - SCNNodeRendererDelegate
 
     func renderNode(

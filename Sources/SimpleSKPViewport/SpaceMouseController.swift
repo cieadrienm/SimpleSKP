@@ -96,6 +96,22 @@ public final class SpaceMouseController {
         start()
     }
 
+    deinit {
+        capReleaseTimer?.invalidate()
+        if let mon = eventMonitor { NSEvent.removeMonitor(mon) }
+        if let obs = resignObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = resignKeyObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = menuTrackingObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = terminateObserver { NotificationCenter.default.removeObserver(obs) }
+        for ctx in devices.values {
+            IOHIDDeviceRegisterInputReportCallback(ctx.device, ctx.reportBuffer, 0, nil, nil)
+        }
+        if let manager = hidManager {
+            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+    }
+
     // MARK: - Multi-Document Viewport Registration
 
     public func register(viewport: ViewportView) {

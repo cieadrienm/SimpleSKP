@@ -119,6 +119,16 @@ public final class DualShockController {
         start()
     }
 
+    deinit {
+        if let obs = connectObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = disconnectObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = currentObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = resignObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = becomeActiveObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = keyWindowObserver { NotificationCenter.default.removeObserver(obs) }
+        hapticEngine?.stop(completionHandler: nil)
+    }
+
     // MARK: - Multi-Document Viewport Registration
 
     public func register(viewport: ViewportView) {

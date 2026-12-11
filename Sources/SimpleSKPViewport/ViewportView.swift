@@ -362,6 +362,10 @@ public final class ViewportView: SCNView, SCNSceneRendererDelegate {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
+        if let monitor = mouseMovedMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
         syphonFallbackWorkItem?.cancel()
         syphonKeepAliveTimer?.invalidate()
         if let srv = syphonServer {

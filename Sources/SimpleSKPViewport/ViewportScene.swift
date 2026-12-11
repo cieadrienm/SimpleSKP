@@ -587,6 +587,7 @@ public final class ViewportScene: @unchecked Sendable {
     }
 
     deinit {
+        pulseTimer?.invalidate()
         if let liveSourcesObserver {
             NotificationCenter.default.removeObserver(liveSourcesObserver)
         }

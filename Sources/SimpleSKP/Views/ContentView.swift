@@ -146,6 +146,7 @@ private struct LoadingProgressOverlay: View {
                     Spacer(minLength: 8)
                     Text("\(Int((fraction * 100).rounded())) %")
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.accent.swiftUI)
                 }
 
@@ -251,6 +252,7 @@ private struct LoadingProgressOverlay: View {
                 .foregroundStyle(Theme.textFaint.swiftUI)
             Text(Format.integer(value))
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(Theme.textDim.swiftUI)
         }
     }
@@ -438,6 +440,7 @@ struct TopBar: View {
                         .disabled(!model.isReady)
                         .help(L("Autres vues standard : Arrière (⌘5), Gauche (⌘6), Dessous (⌘7)",
                                 "More standard views: Back (⌘5), Left (⌘6), Bottom (⌘7)"))
+                        .accessibilityLabel(L("Autres vues standard", "More standard views"))
                     }
                     .padding(2)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
@@ -786,6 +789,7 @@ struct TopBar: View {
                         .disabled(!model.isReady)
                         .help(L("Format du framebuffer Syphon (16:9, 16:10 WUXGA, Vertical 9:16, 4K…)",
                                 "Syphon framebuffer format (16:9, 16:10 WUXGA, Vertical 9:16, 4K…)"))
+                        .accessibilityLabel(L("Format du framebuffer Syphon", "Syphon framebuffer format"))
                     }
                     .padding(1)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.04)))
@@ -890,6 +894,7 @@ struct CameraPopover: View {
                         Spacer()
                         Text("\(Int(model.cameraFOV.rounded()))° · \(Int(model.cameraFocalLengthMM.rounded())) mm")
                             .font(.system(size: 11, design: .monospaced))
+                            .monospacedDigit()
                             .foregroundStyle(Theme.text.swiftUI)
                     }
                     HStack(spacing: 6) {
@@ -933,6 +938,7 @@ struct CameraPopover: View {
                         Spacer()
                         Text(String(format: "%.2f m", model.cameraOrthoScale))
                             .font(.system(size: 11, design: .monospaced))
+                            .monospacedDigit()
                             .foregroundStyle(Theme.text.swiftUI)
                     }
                     Slider(
@@ -1014,6 +1020,7 @@ struct CameraPopover: View {
                     Spacer()
                     Text("\(Int(model.cameraYawDegrees.rounded()))°")
                         .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.text.swiftUI)
                 }
                 Slider(
@@ -1033,6 +1040,7 @@ struct CameraPopover: View {
                     Spacer()
                     Text("\(Int(model.cameraPitchDegrees.rounded()))°")
                         .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.text.swiftUI)
                 }
                 Slider(
@@ -1052,6 +1060,7 @@ struct CameraPopover: View {
                     Spacer()
                     Text(String(format: "%+.2f EV", model.cameraExposure))
                         .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.text.swiftUI)
                 }
                 Slider(
@@ -1097,6 +1106,7 @@ struct CameraPopover: View {
 
             Text(String(format: "%+.2f m", value))
                 .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(Theme.text.swiftUI)
                 .frame(width: 58, alignment: .trailing)
 
@@ -1108,7 +1118,8 @@ struct CameraPopover: View {
     }
 
     private func stepButton(_ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let label = symbol == "minus" ? L("Diminuer", "Decrease") : L("Augmenter", "Increase")
+        return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 9, weight: .bold))
                 .frame(width: 16, height: 16)
@@ -1116,6 +1127,8 @@ struct CameraPopover: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Theme.textDim.swiftUI)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
@@ -3110,6 +3123,7 @@ struct ProjectorInspectorView: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(Format.integer(Int(lux.rounded())))
                     .font(.system(size: 19, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(color)
                 Text("lx")
                     .font(.system(size: 11, weight: .bold))
@@ -3128,12 +3142,14 @@ struct ProjectorInspectorView: View {
             HStack(spacing: 4) {
                 Text("≈ \(Format.integer(Int(nits.rounded()))) cd/m² · \(Format.integer(Int(fl.rounded()))) fL")
                     .font(.system(size: 9.5, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(Theme.textDim.swiftUI)
                 Spacer()
                 Text(isSurfaceHit
                      ? L(String(format: "à %.2f m (surface)", evalDistance), String(format: "at %.2f m (surface)", evalDistance))
                      : L(String(format: "à %.2f m (cible)", evalDistance), String(format: "at %.2f m (target)", evalDistance)))
                     .font(.system(size: 9.5))
+                    .monospacedDigit()
                     .foregroundStyle(Theme.textFaint.swiftUI)
             }
 
@@ -3179,6 +3195,7 @@ struct ProjectorInspectorView: View {
                         .foregroundStyle(Theme.textFaint.swiftUI)
                     Text(String(format: "%.2f × %.2f m", w, h))
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.text.swiftUI)
                 }
                 Spacer()
@@ -3188,6 +3205,7 @@ struct ProjectorInspectorView: View {
                         .foregroundStyle(Theme.textFaint.swiftUI)
                     Text(String(format: "%.1f m² · %.1f m (%.0f\")", area, diag, diag * 39.3701))
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.text.swiftUI)
                 }
             }
@@ -3199,6 +3217,7 @@ struct ProjectorInspectorView: View {
                     Spacer()
                     Text(String(format: "%.2f mm/px · %.0f px/m", pitchMM, pxPerM))
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.accent.swiftUI)
                 }
             }
@@ -3213,9 +3232,11 @@ struct ProjectorInspectorView: View {
                 .foregroundStyle(Theme.textDim.swiftUI)
             Text("\(Format.integer(Int(proj.effectiveLumens.rounded()))) ANSI lm")
                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(Theme.text.swiftUI)
             Text(String(format: "(optique %.0f %%)", proj.lensTransmission * 100))
                 .font(.system(size: 9, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(Theme.textFaint.swiftUI)
             Spacer()
             Text(proj.spec.displayName)
@@ -4574,6 +4595,7 @@ private struct PopoverUndoRedoButtons: View {
             .buttonStyle(.plain)
             .disabled(!model.canUndo)
             .help(model.undoMenuTitle + " (⌘Z)")
+            .accessibilityLabel(model.undoMenuTitle)
 
             Button {
                 model.redo()
@@ -4590,6 +4612,7 @@ private struct PopoverUndoRedoButtons: View {
             .buttonStyle(.plain)
             .disabled(!model.canRedo)
             .help(model.redoMenuTitle + " (⇧⌘Z)")
+            .accessibilityLabel(model.redoMenuTitle)
         }
     }
 }
@@ -4644,6 +4667,7 @@ private struct EditableNumericValue: View {
             } label: {
                 Text(String(format: displayFormat, value))
                     .font(.system(size: 10.5, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(Theme.text.swiftUI)
                     .lineLimit(1)
                     .padding(.horizontal, 5)
@@ -4819,6 +4843,7 @@ private struct FineStepButtons: View {
             }
             .buttonStyle(.plain)
             .help(tooltipText)
+            .accessibilityLabel(L("Diminuer", "Decrease"))
 
             Button {
                 let s = Self.resolvedStep(normal: normalStep, fine: fineStep, coarse: coarseStep)
@@ -4831,6 +4856,7 @@ private struct FineStepButtons: View {
             }
             .buttonStyle(.plain)
             .help(tooltipText)
+            .accessibilityLabel(L("Augmenter", "Increase"))
         }
         .foregroundStyle(Theme.textDim.swiftUI)
     }
@@ -4949,15 +4975,18 @@ private struct ViewportHUDOverlay: View {
                                 .frame(maxWidth: 220, alignment: .leading)
                             Text("(\(construction.completedLayers)/\(construction.totalLayers))")
                                 .font(.system(size: 11, design: .monospaced))
+                                .monospacedDigit()
                                 .foregroundStyle(Theme.textFaint.swiftUI)
                             if construction.edgesBuilt > 0 {
                                 Rectangle().fill(Theme.separator.swiftUI).frame(width: 1, height: 12)
                                 Text(Format.count(construction.edgesBuilt, L("arête", "edge")))
                                     .font(.system(size: 11, design: .monospaced))
+                                    .monospacedDigit()
                                     .foregroundStyle(Theme.textDim.swiftUI)
                             }
                             Text("\(Int((construction.fraction * 100).rounded())) %")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .monospacedDigit()
                                 .foregroundStyle(Theme.accent.swiftUI)
                         }
                         .padding(.horizontal, 12)
@@ -5042,6 +5071,7 @@ private struct ViewportHUDOverlay: View {
                     .buttonStyle(.plain)
                     .help(L("Repère 3D (X rouge, Y vert, Z bleu) — Cliquer pour réinitialiser la vue (Z)",
                             "3D axes gizmo (X red, Y green, Z blue) — Click to reset view (Z)"))
+                    .accessibilityLabel(L("Réinitialiser la vue depuis le repère 3D", "Reset view from 3D axes gizmo"))
 
                     HStack(spacing: 2) {
                         IconButton(
@@ -5112,6 +5142,7 @@ private struct MeasurementBannerView: View {
                     HStack(spacing: 8) {
                         Text(DocumentModel.formatDistance(dist))
                             .font(.system(size: 13, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
                             .foregroundStyle(Theme.accent.swiftUI)
 
                         Rectangle().fill(Theme.separator.swiftUI).frame(width: 1, height: 13)
@@ -5128,6 +5159,7 @@ private struct MeasurementBannerView: View {
                             Rectangle().fill(Theme.separator.swiftUI).frame(width: 1, height: 13)
                             Text(String(format: "%.1f°", angleDeg))
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
                                 .foregroundStyle(Theme.textDim.swiftUI)
                         }
                     }
@@ -5177,6 +5209,7 @@ private struct MeasurementBannerView: View {
                 .foregroundStyle(color)
             Text(String(format: "%+.2f m", value))
                 .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(Theme.text.swiftUI)
         }
     }
@@ -5184,35 +5217,60 @@ private struct MeasurementBannerView: View {
 
 /// Projects the SketchUp world axes (X red, Y green, Z blue) into the current camera basis.
 /// Isolated leaf view so `ViewportHUDOverlay` is never invalidated during 60–120 Hz camera rotations.
-private struct AxisGizmoView: View {
+struct AxisGizmoView: View {
     let model: DocumentModel
+
+    struct ProjectedAxis {
+        let label: String
+        let sx: Float
+        let sy: Float
+        let depth: Float
+    }
+
+    /// Projects world axes (+X, +Y, +Z) into normalized screen offsets (`sx` right, `sy` down) and forward depth
+    /// using the exact `CameraRig.Pose` basis so the HUD gizmo never drifts 90° from the 3D viewport.
+    static func projectedAxes(yaw: Float, pitch: Float) -> [ProjectedAxis] {
+        let pose = CameraRig.Pose(position: .zero, yaw: yaw, pitch: pitch, distance: 1)
+        let forward = pose.forward
+        let right = pose.right
+        let up = pose.up
+        let defs: [(SIMD3<Float>, String)] = [
+            (SIMD3<Float>(1, 0, 0), "X"),
+            (SIMD3<Float>(0, 1, 0), "Y"),
+            (SIMD3<Float>(0, 0, 1), "Z"),
+        ]
+        return defs
+            .map { dir, label in
+                ProjectedAxis(
+                    label: label,
+                    sx: simd_dot(dir, right),
+                    sy: -simd_dot(dir, up),
+                    depth: simd_dot(dir, forward)
+                )
+            }
+            .sorted { $0.depth > $1.depth }
+    }
 
     var body: some View {
         let yaw = model.cameraYaw
         let pitch = model.cameraPitch
-        Canvas { ctx, size in
+        Canvas(rendersAsynchronously: true) { ctx, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let radius = min(size.width, size.height) * 0.36
+            let projected = Self.projectedAxes(yaw: yaw, pitch: pitch)
 
-            let cy = cos(yaw), sy = sin(yaw)
-            let cp = cos(pitch), sp = sin(pitch)
-            // Camera basis in SketchUp Z-up world coordinates (matching CameraRig.Pose)
-            let forward = SIMD3<Float>(-sy * cp, cy * cp, sp)
-            let right = SIMD3<Float>(cy, sy, 0)
-            let up = simd_cross(right, forward)
-
-            let axes: [(SIMD3<Float>, Color, String)] = [
-                (SIMD3<Float>(1, 0, 0), Color(red: 0.95, green: 0.32, blue: 0.32), "X"),
-                (SIMD3<Float>(0, 1, 0), Color(red: 0.28, green: 0.84, blue: 0.48), "Y"),
-                (SIMD3<Float>(0, 0, 1), Color(red: 0.35, green: 0.68, blue: 0.98), "Z"),
-            ]
-
-            // Draw back-to-front by depth along forward
-            let sorted = axes.sorted { simd_dot($0.0, forward) > simd_dot($1.0, forward) }
-            for (dir, color, _) in sorted {
-                let sx = CGFloat(simd_dot(dir, right)) * radius
-                let syScreen = -CGFloat(simd_dot(dir, up)) * radius
-                let end = CGPoint(x: center.x + sx, y: center.y + syScreen)
+            for axis in projected {
+                let color: Color = {
+                    switch axis.label {
+                    case "X": return Color(red: 0.95, green: 0.32, blue: 0.32)
+                    case "Y": return Color(red: 0.28, green: 0.84, blue: 0.48)
+                    default: return Color(red: 0.35, green: 0.68, blue: 0.98)
+                    }
+                }()
+                let end = CGPoint(
+                    x: center.x + CGFloat(axis.sx) * radius,
+                    y: center.y + CGFloat(axis.sy) * radius
+                )
 
                 var line = Path()
                 line.move(to: center)
@@ -5279,6 +5337,7 @@ struct SidebarView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .help(L("Scène précédente (⌘[)", "Previous scene (⌘[)"))
+                                    .accessibilityLabel(L("Scène précédente", "Previous scene"))
                                     Button { model.nextScene() } label: {
                                         Image(systemName: "chevron.right")
                                             .font(.system(size: 9.5, weight: .bold))
@@ -5287,6 +5346,7 @@ struct SidebarView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .help(L("Scène suivante (⌘])", "Next scene (⌘])"))
+                                    .accessibilityLabel(L("Scène suivante", "Next scene"))
                                 }
                             }
                         }
@@ -5320,6 +5380,9 @@ struct SidebarView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .help(allExpanded
+                                    ? L("Replier tous les groupes de calques", "Collapse all layer groups")
+                                    : L("Déplier tous les groupes de calques", "Expand all layer groups"))
+                                .accessibilityLabel(allExpanded
                                     ? L("Replier tous les groupes de calques", "Collapse all layer groups")
                                     : L("Déplier tous les groupes de calques", "Expand all layer groups"))
                             }
@@ -5371,6 +5434,8 @@ struct SidebarView: View {
                                         .foregroundStyle(Theme.textDim.swiftUI)
                                 }
                                 .buttonStyle(.plain)
+                                .help(L("Effacer le filtre", "Clear filter"))
+                                .accessibilityLabel(L("Effacer le filtre de calques", "Clear layer filter"))
                             }
                         }
                         .padding(.horizontal, 7)
@@ -5571,6 +5636,7 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .help(L("Ajouter un vidéoprojecteur depuis le point de vue actuel",
                         "Add a video projector from the current camera viewpoint"))
+                .accessibilityLabel(L("Ajouter un vidéoprojecteur", "Add video projector"))
 
                 Button {
                     model.toggleVideoProjectorInspector()
@@ -5581,6 +5647,7 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(L("Inspecteur vidéoprojecteur (⌥⌘I)", "Projector inspector (⌥⌘I)"))
+                .accessibilityLabel(L("Inspecteur vidéoprojecteurs", "Video projectors inspector"))
 
                 Chip(text: "\(model.enabledOnlyVideoProjectorCount)/\(vpIndices.count)")
             }
@@ -5689,6 +5756,7 @@ struct SidebarView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help(L("Ajouter une lumière ou importer depuis Millumin", "Add a stage light or import from Millumin"))
+                .accessibilityLabel(L("Ajouter une lumière de scène", "Add stage light"))
 
                 Button {
                     model.toggleStageLightInspector()
@@ -5699,6 +5767,7 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(L("Inspecteur lumières", "Stage lights inspector"))
+                .accessibilityLabel(L("Inspecteur lumières de scène", "Stage lights inspector"))
 
                 if !lightIndices.isEmpty {
                     Chip(text: "\(model.enabledStageLightCount)/\(lightIndices.count)")
@@ -6412,6 +6481,7 @@ private struct LayerRow: View {
             }
             .buttonStyle(.plain)
             .help(L("Afficher ou masquer ce calque", "Show or hide this layer"))
+            .accessibilityLabel(L("Visibilité du calque \(name)", "Visibility of layer \(name)"))
 
             // Clicking the layer name selects & pulses it; double-clicking zooms onto it in the viewport
             Button(action: handleNameClick) {
@@ -6546,6 +6616,7 @@ private struct ModelInspectorSection: View {
             Spacer()
             Text(value)
                 .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(Theme.text.swiftUI)
                 .lineLimit(1)
         }

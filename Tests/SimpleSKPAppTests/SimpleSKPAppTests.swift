@@ -1069,4 +1069,47 @@ final class OSCAndCameraRemoteTests: XCTestCase {
         XCTAssertTrue(snapResp.contains(pdfOut.path), snapResp)
         XCTAssertEqual(try Data(contentsOf: pdfOut), fakePDF)
     }
+
+    func testOSCIncomingCoalescerBoundsDiscreteFloodAndCoalescesProjectorAndSectionCurves() {
+        let coalescer = OSCIncomingCoalescer()
+
+        // 1. Flood of 2,000 discrete messages must be capped to prevent unbounded memory growth
+        var flood: [OSCCodec.Message] = []
+        flood.reserveCapacity(2000)
+        for i in 0..<2000 {
+            flood.append(OSCCodec.Message(address: "/simpleskp/unknown/\(i)", arguments: [.int(Int32(i))]))
+        }
+        _ = coalescer.enqueue(flood, now: 100.0)
+        let drainedFlood = coalescer.drain(now: 100.1)
+        XCTAssertLessThanOrEqual(drainedFlood.count, 512, "Discrete OSC backlog must be bounded")
+        XCTAssertEqual(drainedFlood.last?.int(at: 0), 1999, "Most recent discrete message must be retained")
+
+        // 2. Continuous projector & section curves must coalesce latest-value-wins per parameter
+        var curves: [OSCCodec.Message] = []
+        for i in 1...50 {
+            curves.append(OSCCodec.Message(address: "/simpleskp/projector/1/intensity", arguments: [.float(Float(i) / 50.0)]))
+            curves.append(OSCCodec.Message(address: "/simpleskp/section/position", arguments: [.float(Float(i) * 0.1)]))
+        }
+        _ = coalescer.enqueue(curves, now: 101.0)
+        let drainedCurves = coalescer.drain(now: 101.1)
+        XCTAssertEqual(drainedCurves.count, 2, "Projector intensity and section position curves must coalesce to latest values")
+        XCTAssertEqual(drainedCurves.first(where: { $0.address == "/simpleskp/projector/1/intensity" })?.float(at: 0) ?? 0, 1.0, accuracy: 1e-5)
+        XCTAssertEqual(drainedCurves.first(where: { $0.address == "/simpleskp/section/position" })?.float(at: 0) ?? 0, 5.0, accuracy: 1e-5)
+    }
+
+    func testAxisGizmoProjectionMatchesCameraRigBasisAndPreferencesFallbackIsSafe() throws {
+        // At yaw = 0, pitch = 0, CameraRig.Pose looks along +X with right = -Y and up = +Z.
+        let axes = AxisGizmoView.projectedAxes(yaw: 0, pitch: 0)
+        let axisX = try XCTUnwrap(axes.first(where: { $0.label == "X" }))
+        let axisY = try XCTUnwrap(axes.first(where: { $0.label == "Y" }))
+        let axisZ = try XCTUnwrap(axes.first(where: { $0.label == "Z" }))
+
+        XCTAssertEqual(axisX.depth, 1.0, accuracy: 1e-5, "+X must point straight forward along view axis")
+        XCTAssertEqual(axisX.sx, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(axisY.sx, -1.0, accuracy: 1e-5, "+Y must project to screen left (right = -Y)")
+        XCTAssertEqual(axisZ.sy, -1.0, accuracy: 1e-5, "+Z must project upward on screen (negative screen Y)")
+
+        // Unknown UserDefaults key must safely fall back to false without force-cast trap
+        XCTAssertFalse(Preferences.bool("nonexistent_test_key_g102"))
+    }
 }

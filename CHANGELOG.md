@@ -5,13 +5,17 @@
   - Projection des vidéoprojecteurs et lumières de scène alignée sur la géométrie **tournée** (`worldModelPos`) dans `MetalSplatRenderer`.
   - Redessin garanti après fin de tri asynchrone (et tri de fin de course après refroidissement 160 ms) sous `rendersContinuously = false`, garantissant une dernière trame au repos parfaitement triée à `0 %` CPU.
   - Prise en compte du recadrage sphère/boîte, de la rotation `SplatEditState` et du plan de coupe `activeClipPlane` lors du raycasting 3DGS (`⌘D`, placement VP, double-clic recentrage).
+  - Rotation exacte des harmoniques sphériques `SH1` à l'export `.spz`, validation anti-débordement entier avant allocation sur les en-têtes `.ply`/`.spz` malformés, et garde non-finie sur `SplatEditState` et `VideoProjector`.
 - **Navigation, interface & conformité SimpleFamily** :
+  - Correction de l'orientation à 90° du repère d'axes 3D HUD (`AxisGizmoView` aligné sur la base exacte `CameraRig.Pose` et rendu asynchrone `G46`).
+  - Nettoyage complet en `deinit` des `CADisplayLink`, timers, moniteurs `NSEvent` et observateurs (`CameraRig`, `ViewportView`, `ViewportScene`, `MetalSplatRenderer`, `SpaceMouseController`, `DualShockController`).
   - Raccourci `H` opérationnel en mode 3D pour la vue à hauteur d'œil `1,70 m` (tout en conservant le masquage de calque sur les plans AutoCAD).
   - Correction du formatage des numéros de port (`:9150` / `:17950` sans séparateur de milliers en français) dans *Réglages* et la barre d'état.
+  - Chiffres tabulaires `.monospacedDigit()` (`G54`) et libellés d'accessibilité localisés `.accessibilityLabel(...)` (`G53`) généralisés sur les boutons icônes, badges, inspecteurs et barres d'état.
   - Fenêtres *À propos* (titres non tronqués, `POINTS FORTS` actualisés 1.6), *Raccourcis* (toutes les lignes visibles sans troncature), *Guide* (nouvelle section *Scénographie, VP & Splats* et hauteur ajustée), *Réglages* (PS4/PS5 harmonisé), `Theme.swift` (`G51`), garde de visibilité sur le timer du profileur (`Windows.swift`) et formulation impersonnelle (`G55`).
 - **Durcissement scène, mise à jour atomique & fenêtres compactes** :
   - `SimpleUpdater` (`G83`) : comparaison SemVer avec pré-versions (`1.0.0 > 1.0.0-beta.1`) et script de bascule atomique avec sauvegarde `$DEST.bak` et restauration automatique en cas d'échec.
-  - Assainissement `NaN`/`Inf` dans `OSCCodec.Value` (`doubleValue`/`floatValue`), `VideoProjector` (`sanitize`, `beamAngleDegrees`, `setPanTilt`, `resolutionLabel`), délais `SO_RCVTIMEO`/`SO_SNDTIMEO` (5 s) + `EINTR` dans `RemoteControlServer` et version MCP `1.6.1`.
+  - Assainissement `NaN`/`Inf` dans `OSCCodec.Value` (`doubleValue`/`floatValue`), `VideoProjector` (`init`, `sanitize`, `beamAngleDegrees`, `setPanTilt`, `compatibleVideoProjectors`, `resolutionLabel`), repli sûr `Preferences.bool(_:)`, plafonnement (`512`) + coalescence des courbes projecteurs/coupes dans `OSCIncomingCoalescer`, délais `SO_RCVTIMEO`/`SO_SNDTIMEO` (5 s) + `EINTR` dans `RemoteControlServer` et version MCP `1.6.1`.
   - Barre d'outils adaptative sur fenêtres compactes (`1024×680`) : bascule automatique en icônes compactes avec infobulles complètes pour éviter toute troncature à droite.
 
 ## 1.6.0 — 2026-12-07
