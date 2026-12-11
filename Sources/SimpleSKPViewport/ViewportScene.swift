@@ -844,9 +844,9 @@ public final class ViewportScene: @unchecked Sendable {
                     }
                     geom.materials = [hoverEdgeMat]
                     child.renderingOrder = 4
-                } else if !child.isHidden, let baseMat = geom.firstMaterial {
+                } else if !child.isHidden, let baseMat = geom.firstMaterial,
+                          let hoverMat = baseMat.copy() as? SCNMaterial {
                     let origMaterials = geom.materials
-                    let hoverMat = baseMat.copy() as! SCNMaterial
                     hoverMat.emission.contents = faceEmission
                     restoreActions.append {
                         geom.materials = origMaterials
@@ -1465,9 +1465,9 @@ public final class ViewportScene: @unchecked Sendable {
                     geom.materials = [pulseEdgeMat]
                     child.renderingOrder = 3
                     child.isHidden = false
-                } else if let baseMat = geom.firstMaterial {
+                } else if let baseMat = geom.firstMaterial,
+                          let pulseMat = baseMat.copy() as? SCNMaterial {
                     let origMaterials = geom.materials
-                    let pulseMat = baseMat.copy() as! SCNMaterial
                     restoreActions.append {
                         geom.materials = origMaterials
                     }
@@ -1817,7 +1817,7 @@ public final class ViewportScene: @unchecked Sendable {
     private func xrayMaterial(for original: SCNMaterial) -> SCNMaterial {
         let id = ObjectIdentifier(original)
         if let cached = xrayMaterials[id] { return cached }
-        let m = original.copy() as! SCNMaterial
+        let m = (original.copy() as? SCNMaterial) ?? SCNMaterial()
         m.transparency = min(original.transparency, 0.36)
         m.transparencyMode = .dualLayer
         m.writesToDepthBuffer = false

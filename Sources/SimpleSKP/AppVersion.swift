@@ -47,7 +47,7 @@ struct AppVersion: Equatable, CustomStringConvertible, Sendable {
     var buildDateLabel: String {
         switch (build, buildDate) {
         case let (b?, d?): return "Build \(b) · \(d)"
-        case let (nil, d?): return "Build · \(d)"
+        case let (nil, d?): return d
         case let (b?, nil): return "Build \(b)"
         case (nil, nil): return ""
         }

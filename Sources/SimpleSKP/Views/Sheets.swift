@@ -972,6 +972,7 @@ struct UpdateView: View {
                 Text(L("Version installée : v\(updater.currentVersion) (build \(updater.currentBuild))",
                        "Installed version: v\(updater.currentVersion) (build \(updater.currentBuild))"))
                     .font(.system(size: 11.5, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(Theme.textDim.swiftUI)
             }
             Rectangle().fill(Theme.separator.swiftUI).frame(height: 1)
@@ -983,12 +984,16 @@ struct UpdateView: View {
                 Spacer()
                 if case .updateAvailable(let release) = updater.state {
                     Button(L("Plus tard", "Later"), action: close)
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityLabel(L("Plus tard", "Later"))
                     TextButton(title: L("Mettre à jour et relancer", "Update & Relaunch"), symbol: "arrow.down.circle.fill", prominent: true) {
                         updater.downloadAndInstall(release)
                     }
                     .keyboardShortcut(.defaultAction)
                 } else {
-                    Button(L("Fermer", "Close"), action: close).keyboardShortcut(.defaultAction)
+                    Button(L("Fermer", "Close"), action: close)
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityLabel(L("Fermer", "Close"))
                 }
             }
         }

@@ -448,7 +448,7 @@ public final class SimpleUpdater {
         let pipe = Pipe()
         proc.standardError = pipe
         proc.standardOutput = FileHandle.nullDevice
-        try? proc.run()
+        guard (try? proc.run()) != nil else { return nil }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         guard let output = String(data: data, encoding: .utf8) else { return nil }
